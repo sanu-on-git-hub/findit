@@ -1,0 +1,38 @@
+name: Deploy Findit Web to Cloudflare
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "HTTPS Backend API URL ending with /api/v1"
+        required: false
+        default: "http://127.0.0.1:8000/api/v1"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Web
+        env:
+          API_BASE_URL: ${{ inputs.api_base_url || vars.API_BASE_URL || 'http://127.0.0.1:8000/api/v1' }}
+        run: |
+          flutter pub get
+          flutter build web --release --dart-define="API_BASE_URL=${API_BASE_URL}"
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: mobile
+          command: deploy
