@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: findit-api
+    runtime: docker
+    dockerfilePath: ./infrastructure/docker/backend.Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: "production"
+      - key: TRACKER_USE_INMEMORY_DEMO
+        value: "true"
+      - key: AUTO_FETCH_MUMBAI_GTFS
+        value: "true"
+      - key: ENABLE_INDIA_OSM_OVERPASS
+        value: "true"
+      - key: ENABLE_NOMINATIM_GEOCODING
+        value: "true"
