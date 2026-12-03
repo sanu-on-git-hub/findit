@@ -1,0 +1,2804 @@
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from app.repositories.transit_repository import (
+    InMemoryTransitStore,
+    OperatorRecord,
+    RouteRecord,
+    StopRecord,
+    deterministic_uuid,
+)
+
+LOCAL_TRAIN_OPERATORS = frozenset({"WR", "CR", "HR", "TH", "RAIL"})
+EXPRESS_TRAIN_OPERATORS = frozenset({"IR"})
+METRO_OPERATORS = frozenset({"METRO"})
+MONORAIL_OPERATORS = frozenset({"MONO"})
+EXPRESS_BUS_OPERATORS = frozenset(
+    {
+        "MSRTC",
+        "STATE BUS",
+        "GSRTC",
+        "RSRTC",
+        "UPSRTC",
+        "HRTC",
+        "KSRTC",
+        "APSRTC",
+        "TNSTC",
+        "OSRTC",
+        "BSRTC",
+        "ASTC",
+        "JKSRTC",
+        "PRTC",
+        "AICTSL",
+    }
+)
+RAIL_OPERATOR_CODES = (
+    LOCAL_TRAIN_OPERATORS
+    | EXPRESS_TRAIN_OPERATORS
+    | METRO_OPERATORS
+    | MONORAIL_OPERATORS
+)
+
+
+def is_rail_operator(code: str) -> bool:
+    return code.upper() in RAIL_OPERATOR_CODES
+
+
+def transit_mode_for_operator(code: str, route_number: str = "") -> str:
+    up = code.upper()
+    r_up = route_number.upper()
+    if up in METRO_OPERATORS:
+        return "metro"
+    if up in MONORAIL_OPERATORS:
+        return "mono"
+    if up in EXPRESS_TRAIN_OPERATORS or (up in LOCAL_TRAIN_OPERATORS and "EXP" in r_up):
+        return "express_train"
+    if up in LOCAL_TRAIN_OPERATORS:
+        return "local"
+    if up in EXPRESS_BUS_OPERATORS or "EXP" in r_up or "SHIVNERI" in r_up:
+        return "express_bus"
+    return "bus"
+
+
+def matches_travel_mode(
+    operator_code: str, travel_mode: str, route_number: str = ""
+) -> bool:
+    tm = (travel_mode or "all").lower()
+    if tm == "all":
+        return True
+    actual = transit_mode_for_operator(operator_code, route_number)
+    if tm == "bus":
+        return actual in {"bus", "express_bus"}
+    if tm == "city_bus":
+        return actual == "bus"
+    if tm == "train":
+        return actual in {"local", "express_train", "metro", "mono"}
+    return actual == tm
+
+
+def _rail_stop_id(operator_code: str, station_name: str) -> str:
+    slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in station_name).strip("-")
+    return deterministic_uuid(f"rail-stop:{operator_code.upper()}:{slug}")
+
+
+def inject_mumbai_rail_and_metro_network(
+    store: InMemoryTransitStore, now_utc: Optional[datetime] = None
+) -> None:
+    """Inject Mumbai Suburban Railway (WR, CR, HR, TH) and Metro Line 1 into store."""
+    now = now_utc or datetime.now(timezone.utc)
+
+    rail_operators = [
+        OperatorRecord(
+            id=deterministic_uuid("op:WR"),
+            code="WR",
+            name="Western Railway (Mumbai Suburban Local)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:CR"),
+            code="CR",
+            name="Central Railway (Mumbai Suburban Local)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:HR"),
+            code="HR",
+            name="Harbour Line (Mumbai Suburban Local)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:TH"),
+            code="TH",
+            name="Trans-Harbour Line (Thane - Navi Mumbai)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:METRO"),
+            code="METRO",
+            name="Mumbai Metro (Lines 1, 2A, 3 & 7)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:MONO"),
+            code="MONO",
+            name="Mumbai Monorail (Chembur - Jacob Circle)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:IR"),
+            code="IR",
+            name="Indian Railways (Express & Interstate)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+        OperatorRecord(
+            id=deterministic_uuid("op:MSRTC"),
+            code="MSRTC",
+            name="MSRTC Express & Interstate Bus (Shivneri / ST)",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
+    ]
+    for op in rail_operators:
+        store.operators[op.code] = op
+
+    def ensure_stations(
+        op_code: str, stations: list[tuple[str, float, float]]
+    ) -> list[str]:
+        sids: list[str] = []
+        for st_name, lat, lng in stations:
+            sid = _rail_stop_id(op_code, st_name)
+            if sid not in store.stops:
+                suffix = (
+                    "Metro Station"
+                    if op_code == "METRO"
+                    else (
+                        "Monorail Station"
+                        if op_code == "MONO"
+                        else (
+                            "Bus Terminal (MSRTC)"
+                            if op_code == "MSRTC"
+                            else (
+                                "Jn / Express (IR)"
+                                if op_code == "IR"
+                                else f"Station ({op_code})"
+                            )
+                        )
+                    )
+                )
+                full_name = st_name if suffix in st_name else f"{st_name} {suffix}"
+                store.stops[sid] = StopRecord(
+                    id=sid,
+                    operator_code=op_code,
+                    external_id=f"{op_code.lower()}:{st_name.lower().replace(' ', '_')}",
+                    name=full_name,
+                    lat=lat,
+                    lng=lng,
+                )
+            sids.append(sid)
+        return sids
+
+    def add_bidirectional_line(
+        op_code: str,
+        route_number: str,
+        stations: list[tuple[str, float, float]],
+        segment_minutes: tuple[int, ...],
+        headway_minutes: int,
+        first_hour: int = 4,
+        last_hour: int = 23,
+        route_name: Optional[str] = None,
+        departure_minutes_ist: Optional[tuple[int, ...]] = None,
+        runs_daily: bool = True,
+        operating_days: tuple[str, ...] = ("Daily",),
+    ) -> None:
+        stop_ids = tuple(ensure_stations(op_code, stations))
+        origin_name = stations[0][0]
+        dest_name = stations[-1][0]
+        fwd_name = route_name or f"{origin_name} ↔ {dest_name}"
+        rev_name = route_name or f"{dest_name} ↔ {origin_name}"
+
+        fwd = RouteRecord(
+            id=deterministic_uuid(f"rail-route:{op_code}:{route_number}:fwd"),
+            operator_code=op_code,
+            external_id=f"{op_code}-{route_number}-FWD",
+            route_number=route_number,
+            route_name=fwd_name,
+            direction_name=f"Towards {dest_name}",
+            stop_ids=stop_ids,
+            segment_minutes=segment_minutes,
+            headway_minutes=headway_minutes,
+            first_bus_hour_ist=first_hour,
+            last_bus_hour_ist=last_hour,
+            departure_minutes_ist=departure_minutes_ist or (),
+            runs_daily=runs_daily,
+            operating_days=operating_days,
+        )
+        rev = RouteRecord(
+            id=deterministic_uuid(f"rail-route:{op_code}:{route_number}:rev"),
+            operator_code=op_code,
+            external_id=f"{op_code}-{route_number}-REV",
+            route_number=route_number,
+            route_name=rev_name,
+            direction_name=f"Towards {origin_name}",
+            stop_ids=tuple(reversed(stop_ids)),
+            segment_minutes=tuple(reversed(segment_minutes)),
+            headway_minutes=headway_minutes,
+            first_bus_hour_ist=first_hour,
+            last_bus_hour_ist=last_hour,
+            departure_minutes_ist=departure_minutes_ist or (),
+            runs_daily=runs_daily,
+            operating_days=operating_days,
+        )
+        store.routes[fwd.id] = fwd
+        store.routes[rev.id] = rev
+
+    # 1. Western Railway (WR) Slow & Fast Local
+    wr_slow = [
+        ("Churchgate", 18.9355, 72.8273),
+        ("Marine Lines", 18.9438, 72.8240),
+        ("Charni Road", 18.9517, 72.8185),
+        ("Grant Road", 18.9633, 72.8161),
+        ("Mumbai Central", 18.9707, 72.8195),
+        ("Mahalaxmi", 18.9826, 72.8243),
+        ("Lower Parel", 18.9958, 72.8303),
+        ("Dadar West", 19.0180, 72.8432),
+        ("Matunga Road", 19.0273, 72.8464),
+        ("Mahim", 19.0410, 72.8468),
+        ("Bandra", 19.0544, 72.8407),
+        ("Khar Road", 19.0695, 72.8403),
+        ("Santacruz", 19.0825, 72.8414),
+        ("Vile Parle", 19.0994, 72.8438),
+        ("Andheri", 19.1197, 72.8464),
+        ("Jogeshwari", 19.1363, 72.8489),
+        ("Goregaon", 19.1646, 72.8493),
+        ("Malad", 19.1870, 72.8484),
+        ("Kandivali", 19.2041, 72.8515),
+        ("Borivali", 19.2291, 72.8573),
+        ("Dahisar", 19.2500, 72.8594),
+        ("Mira Road", 19.2813, 72.8562),
+        ("Bhayandar", 19.3114, 72.8527),
+        ("Vasai Road", 19.3818, 72.8323),
+        ("Virar", 19.4559, 72.8120),
+    ]
+    add_bidirectional_line(
+        "WR",
+        "WR-SLOW",
+        wr_slow,
+        (2, 2, 2, 2, 3, 3, 4, 2, 3, 3, 3, 3, 3, 4, 3, 4, 3, 3, 4, 3, 4, 4, 7, 8),
+        headway_minutes=5,
+    )
+
+    wr_fast = [
+        ("Churchgate", 18.9355, 72.8273),
+        ("Mumbai Central", 18.9707, 72.8195),
+        ("Dadar West", 19.0180, 72.8432),
+        ("Bandra", 19.0544, 72.8407),
+        ("Andheri", 19.1197, 72.8464),
+        ("Borivali", 19.2291, 72.8573),
+        ("Bhayandar", 19.3114, 72.8527),
+        ("Vasai Road", 19.3818, 72.8323),
+        ("Virar", 19.4559, 72.8120),
+    ]
+    add_bidirectional_line(
+        "WR",
+        "WR-FAST",
+        wr_fast,
+        (7, 8, 6, 9, 13, 10, 8, 9),
+        headway_minutes=7,
+    )
+    add_bidirectional_line(
+        "WR",
+        "WR-AC-FAST",
+        wr_fast,
+        (7, 8, 6, 9, 12, 10, 8, 9),
+        headway_minutes=20,
+        first_hour=6,
+        last_hour=22,
+        route_name="WR AC Fast Local (Churchgate ↔ Virar)",
+    )
+    add_bidirectional_line(
+        "WR",
+        "WR-DAHANU",
+        [
+            ("Churchgate", 18.9355, 72.8273),
+            ("Mumbai Central", 18.9707, 72.8195),
+            ("Dadar West", 19.0180, 72.8432),
+            ("Andheri", 19.1197, 72.8464),
+            ("Borivali", 19.2291, 72.8573),
+            ("Vasai Road", 19.3818, 72.8323),
+            ("Virar", 19.4559, 72.8120),
+            ("Palghar", 19.6967, 72.7699),
+            ("Boisar", 19.8034, 72.7568),
+            ("Dahanu Road", 19.9901, 72.7429),
+        ],
+        (7, 8, 15, 13, 18, 9, 26, 12, 16),
+        headway_minutes=45,
+        route_name="WR Dahanu Road Shuttle Local",
+    )
+
+    # 2. Central Railway (CR) Main Line Slow & Fast Local
+    cr_slow = [
+        ("CSMT", 18.9398, 72.8355),
+        ("Masjid", 18.9513, 72.8384),
+        ("Sandhurst Road", 18.9609, 72.8405),
+        ("Byculla", 18.9756, 72.8331),
+        ("Dadar Central", 19.0178, 72.8436),
+        ("Matunga", 19.0278, 72.8502),
+        ("Sion", 19.0462, 72.8632),
+        ("Kurla", 19.0652, 72.8794),
+        ("Vidyavihar", 19.0799, 72.8975),
+        ("Ghatkopar", 19.0868, 72.9082),
+        ("Vikhroli", 19.1112, 72.9277),
+        ("Kanjurmarg", 19.1286, 72.9288),
+        ("Bhandup", 19.1425, 72.9378),
+        ("Mulund", 19.1726, 72.9565),
+        ("Thane", 19.1860, 72.9758),
+        ("Kalwa", 19.1965, 72.9977),
+        ("Mumbra", 19.1905, 73.0235),
+        ("Diva", 19.1887, 73.0424),
+        ("Dombivli", 19.2183, 73.0867),
+        ("Kalyan", 19.2352, 73.1306),
+    ]
+    add_bidirectional_line(
+        "CR",
+        "CR-SLOW",
+        cr_slow,
+        (2, 2, 3, 7, 2, 3, 4, 3, 3, 4, 3, 3, 4, 4, 4, 5, 4, 7, 7),
+        headway_minutes=5,
+    )
+    add_bidirectional_line(
+        "CR",
+        "CR-KASARA",
+        [
+            ("CSMT", 18.9398, 72.8355),
+            ("Dadar Central", 19.0178, 72.8436),
+            ("Kurla", 19.0652, 72.8794),
+            ("Ghatkopar", 19.0868, 72.9082),
+            ("Thane", 19.1860, 72.9758),
+            ("Dombivli", 19.2183, 73.0867),
+            ("Kalyan", 19.2352, 73.1306),
+            ("Titwala", 19.2952, 73.2044),
+            ("Asangaon", 19.4404, 73.3095),
+            ("Kasara", 19.6494, 73.4730),
+        ],
+        (14, 7, 5, 14, 15, 7, 13, 20, 26),
+        headway_minutes=20,
+        route_name="CR Kasara Main Line Local",
+    )
+    add_bidirectional_line(
+        "CR",
+        "CR-KARJAT",
+        [
+            ("CSMT", 18.9398, 72.8355),
+            ("Dadar Central", 19.0178, 72.8436),
+            ("Kurla", 19.0652, 72.8794),
+            ("Thane", 19.1860, 72.9758),
+            ("Dombivli", 19.2183, 73.0867),
+            ("Kalyan", 19.2352, 73.1306),
+            ("Ambernath", 19.2093, 73.1850),
+            ("Badlapur", 19.1668, 73.2359),
+            ("Karjat", 18.9107, 73.3235),
+            ("Khopoli", 18.7866, 73.3465),
+        ],
+        (14, 7, 17, 14, 7, 9, 8, 30, 20),
+        headway_minutes=20,
+        route_name="CR Karjat–Khopoli Local",
+    )
+    add_bidirectional_line(
+        "CR",
+        "CR-AC-LOCAL",
+        [
+            ("CSMT", 18.9398, 72.8355),
+            ("Dadar Central", 19.0178, 72.8436),
+            ("Kurla", 19.0652, 72.8794),
+            ("Ghatkopar", 19.0868, 72.9082),
+            ("Thane", 19.1860, 72.9758),
+            ("Dombivli", 19.2183, 73.0867),
+            ("Kalyan", 19.2352, 73.1306),
+            ("Badlapur", 19.1668, 73.2359),
+        ],
+        (13, 7, 5, 14, 14, 7, 17),
+        headway_minutes=30,
+        first_hour=6,
+        last_hour=22,
+        route_name="CR AC Fast Local (CSMT ↔ Badlapur)",
+    )
+
+    cr_fast = [
+        ("CSMT", 18.9398, 72.8355),
+        ("Byculla", 18.9756, 72.8331),
+        ("Dadar Central", 19.0178, 72.8436),
+        ("Kurla", 19.0652, 72.8794),
+        ("Ghatkopar", 19.0868, 72.9082),
+        ("Mulund", 19.1726, 72.9565),
+        ("Thane", 19.1860, 72.9758),
+        ("Dombivli", 19.2183, 73.0867),
+        ("Kalyan", 19.2352, 73.1306),
+    ]
+    add_bidirectional_line(
+        "CR",
+        "CR-FAST",
+        cr_fast,
+        (6, 7, 7, 5, 11, 4, 13, 6),
+        headway_minutes=7,
+    )
+
+    # 3. Harbour Line (HR): CSMT - Panvel & CSMT - Goregaon
+    hr_panvel = [
+        ("CSMT", 18.9398, 72.8355),
+        ("Dockyard Road", 18.9665, 72.8442),
+        ("Wadala Road", 19.0158, 72.8594),
+        ("GTB Nagar", 19.0384, 72.8644),
+        ("Chunabhatti", 19.0518, 72.8686),
+        ("Kurla", 19.0652, 72.8794),
+        ("Tilak Nagar", 19.0679, 72.8919),
+        ("Chembur", 19.0626, 72.9006),
+        ("Govandi", 19.0553, 72.9154),
+        ("Mankhurd", 19.0485, 72.9327),
+        ("Vashi", 19.0637, 72.9986),
+        ("Sanpada", 19.0663, 73.0094),
+        ("Juinagar", 19.0558, 73.0185),
+        ("Nerul", 19.0335, 73.0176),
+        ("Seawoods", 19.0223, 73.0185),
+        ("Belapur CBD", 19.0189, 73.0398),
+        ("Kharghar", 19.0258, 73.0596),
+        ("Panvel", 18.9894, 73.1204),
+    ]
+    add_bidirectional_line(
+        "HR",
+        "HR-PANVEL",
+        hr_panvel,
+        (5, 8, 4, 3, 3, 3, 3, 3, 3, 8, 2, 3, 4, 3, 4, 4, 9),
+        headway_minutes=8,
+    )
+
+    hr_west = [
+        ("CSMT", 18.9398, 72.8355),
+        ("Wadala Road", 19.0158, 72.8594),
+        ("Kings Circle", 19.0297, 72.8571),
+        ("Mahim", 19.0410, 72.8468),
+        ("Bandra", 19.0544, 72.8407),
+        ("Khar Road", 19.0695, 72.8403),
+        ("Santacruz", 19.0825, 72.8414),
+        ("Vile Parle", 19.0994, 72.8438),
+        ("Andheri", 19.1197, 72.8464),
+        ("Goregaon", 19.1646, 72.8493),
+    ]
+    add_bidirectional_line(
+        "HR",
+        "HR-WEST",
+        hr_west,
+        (13, 3, 4, 4, 3, 3, 3, 4, 8),
+        headway_minutes=12,
+    )
+
+    # 4. Trans-Harbour Line (TH): Thane - Vashi / Panvel
+    th_line = [
+        ("Thane", 19.1860, 72.9758),
+        ("Airoli", 19.1583, 72.9994),
+        ("Rabale", 19.1369, 73.0019),
+        ("Ghansoli", 19.1182, 73.0033),
+        ("Kopar Khairane", 19.1030, 73.0108),
+        ("Turbhe", 19.0762, 73.0165),
+        ("Sanpada", 19.0663, 73.0094),
+        ("Vashi", 19.0637, 72.9986),
+    ]
+    add_bidirectional_line(
+        "TH",
+        "TH-VASHI",
+        th_line,
+        (7, 3, 3, 3, 4, 3, 3),
+        headway_minutes=10,
+    )
+
+    th_panvel = [
+        ("Thane", 19.1860, 72.9758),
+        ("Airoli", 19.1583, 72.9994),
+        ("Rabale", 19.1369, 73.0019),
+        ("Ghansoli", 19.1182, 73.0033),
+        ("Kopar Khairane", 19.1030, 73.0108),
+        ("Turbhe", 19.0762, 73.0165),
+        ("Juinagar", 19.0558, 73.0185),
+        ("Nerul", 19.0335, 73.0176),
+        ("Seawoods", 19.0223, 73.0185),
+        ("Belapur CBD", 19.0189, 73.0398),
+        ("Kharghar", 19.0258, 73.0596),
+        ("Panvel", 18.9894, 73.1204),
+    ]
+    add_bidirectional_line(
+        "TH",
+        "TH-PANVEL",
+        th_panvel,
+        (7, 3, 3, 3, 4, 4, 4, 3, 4, 4, 9),
+        headway_minutes=14,
+    )
+
+    # 5. Mumbai Metro Line 1 (Versova - Andheri - Ghatkopar)
+    metro_line1 = [
+        ("Versova", 19.1304, 72.8213),
+        ("DN Nagar", 19.1260, 72.8309),
+        ("Azad Nagar", 19.1235, 72.8364),
+        ("Andheri", 19.1197, 72.8468),
+        ("WEH", 19.1154, 72.8567),
+        ("Chakala", 19.1112, 72.8634),
+        ("Airport Road", 19.1101, 72.8744),
+        ("Marol Naka", 19.1086, 72.8832),
+        ("Saki Naka", 19.1045, 72.8884),
+        ("Asalpha", 19.0972, 72.8959),
+        ("Jagruti Nagar", 19.0919, 72.9022),
+        ("Ghatkopar", 19.0866, 72.9081),
+    ]
+    add_bidirectional_line(
+        "METRO",
+        "M1",
+        metro_line1,
+        (2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2),
+        headway_minutes=5,
+        first_hour=5,
+        last_hour=23,
+    )
+
+    # 6. Mumbai Metro Line 2A (Yellow): Dahisar (E) - Kandivali W - Malad W - Andheri (W)
+    metro_line2a = [
+        ("Dahisar East", 19.2509, 72.8632),
+        ("Kandarpada", 19.2426, 72.8453),
+        ("Eksar", 19.2335, 72.8414),
+        ("Borivali West", 19.2287, 72.8396),
+        ("Kandivali West", 19.2054, 72.8357),
+        ("Dahanukarwadi", 19.1965, 72.8351),
+        ("Malad West", 19.1856, 72.8352),
+        ("Lower Malad", 19.1743, 72.8364),
+        ("Bangur Nagar", 19.1670, 72.8361),
+        ("Goregaon West", 19.1604, 72.8362),
+        ("Oshiwara", 19.1466, 72.8354),
+        ("DN Nagar", 19.1260, 72.8309),
+    ]
+    add_bidirectional_line(
+        "METRO",
+        "M2A",
+        metro_line2a,
+        (4, 2, 2, 3, 2, 2, 2, 2, 2, 3, 4),
+        headway_minutes=8,
+        first_hour=6,
+        last_hour=23,
+    )
+
+    # 7. Mumbai Metro Line 7 (Red): Dahisar (E) - Magathane - Goregaon E - Gundavali (Andheri E)
+    metro_line7 = [
+        ("Dahisar East", 19.2509, 72.8632),
+        ("Ovaripada", 19.2422, 72.8637),
+        ("Devipada", 19.2266, 72.8654),
+        ("Magathane", 19.2188, 72.8661),
+        ("Poisar", 19.2078, 72.8659),
+        ("Akurli", 19.1994, 72.8648),
+        ("Kurar", 19.1897, 72.8636),
+        ("Dindoshi", 19.1763, 72.8617),
+        ("Aarey", 19.1684, 72.8602),
+        ("Goregaon East", 19.1602, 72.8588),
+        ("Jogeshwari East", 19.1394, 72.8562),
+        ("Mogra", 19.1302, 72.8555),
+        ("Gundavali (Andheri E)", 19.1182, 72.8548),
+    ]
+    add_bidirectional_line(
+        "METRO",
+        "M7",
+        metro_line7,
+        (2, 3, 2, 2, 2, 2, 3, 2, 2, 3, 2, 3),
+        headway_minutes=8,
+        first_hour=6,
+        last_hour=23,
+    )
+
+    # 8. Mumbai Metro Line 3 (Aqua Underground): Aarey JVLR - SEEPZ - Airport - BKC - Dadar - CSMT - Cuffe Parade
+    metro_line3 = [
+        ("Aarey JVLR", 19.1391, 72.8758),
+        ("SEEPZ", 19.1268, 72.8772),
+        ("MIDC Andheri", 19.1189, 72.8768),
+        ("Marol Naka", 19.1086, 72.8832),
+        ("CSMIA T2 Airport", 19.0998, 72.8744),
+        ("Sahar Road", 19.0942, 72.8639),
+        ("CSMIA T1 Airport", 19.0916, 72.8537),
+        ("Santacruz Metro", 19.0815, 72.8505),
+        ("BKC Metro", 19.0653, 72.8669),
+        ("Dharavi", 19.0442, 72.8529),
+        ("Dadar Metro", 19.0209, 72.8404),
+        ("Siddhivinayak", 19.0168, 72.8304),
+        ("Worli", 19.0056, 72.8208),
+        ("Mahalaxmi Metro", 18.9834, 72.8240),
+        ("Mumbai Central Metro", 18.9702, 72.8199),
+        ("Grant Road Metro", 18.9628, 72.8165),
+        ("CSMT Metro", 18.9401, 72.8350),
+        ("Churchgate Metro", 18.9351, 72.8279),
+        ("Cuffe Parade", 18.9135, 72.8214),
+    ]
+    add_bidirectional_line(
+        "METRO",
+        "M3",
+        metro_line3,
+        (2, 2, 2, 3, 2, 2, 3, 3, 4, 3, 2, 2, 3, 2, 2, 4, 2, 4),
+        headway_minutes=6,
+        first_hour=6,
+        last_hour=23,
+    )
+
+    # 9. Mumbai Monorail Line 1: Chembur - Wadala - Dadar E - Lower Parel - Jacob Circle
+    monorail_line1 = [
+        ("Chembur", 19.0623, 72.9001),
+        ("VNP & RC Marg", 19.0545, 72.8936),
+        ("Fertilizer Township", 19.0454, 72.8888),
+        ("Bharat Petroleum", 19.0357, 72.8837),
+        ("Mysore Colony", 19.0308, 72.8794),
+        ("Bhakti Park", 19.0298, 72.8712),
+        ("Wadala Depot", 19.0252, 72.8662),
+        ("GTB Nagar Mono", 19.0342, 72.8628),
+        ("Antop Hill", 19.0254, 72.8595),
+        ("Acharya Atre Nagar", 19.0195, 72.8576),
+        ("Wadala Bridge", 19.0149, 72.8548),
+        ("Dadar East Mono", 19.0168, 72.8473),
+        ("Naigaon Mono", 19.0084, 72.8439),
+        ("Ambedkar Nagar", 19.0029, 72.8398),
+        ("Mint Colony", 18.9990, 72.8358),
+        ("Lower Parel Mono", 18.9950, 72.8321),
+        ("Sant Gadge Maharaj Chowk", 18.9838, 72.8266),
+    ]
+    add_bidirectional_line(
+        "MONO",
+        "MONO-1",
+        monorail_line1,
+        (3, 3, 3, 2, 2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 2, 3),
+        headway_minutes=15,
+        first_hour=6,
+        last_hour=23,
+    )
+
+    # 10. Indian Railways (IR) Express & Interstate Trains (with Train Names, Timings & Operating Days)
+    add_bidirectional_line(
+        "IR",
+        "12127-EXP",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Lonavala", 18.7557, 73.4091),
+            ("Pune", 18.5289, 73.8745),
+        ],
+        (12, 25, 18, 65, 62),
+        headway_minutes=90,
+        first_hour=5,
+        last_hour=23,
+        route_name="12127 Mumbai–Pune Intercity Express",
+        departure_minutes_ist=(385, 600, 840, 1080, 1260),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12123-EXP",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Karjat", 18.9107, 73.3235),
+            ("Lonavala", 18.7557, 73.4091),
+            ("Pune", 18.5289, 73.8745),
+        ],
+        (12, 52, 34, 62),
+        headway_minutes=180,
+        route_name="12123 Deccan Queen Express",
+        departure_minutes_ist=(430, 1030, 1340),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12951-RAJ",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Vasai Road Express", 19.3818, 72.8323),
+            ("Vapi (Gujarat)", 20.3714, 72.9056),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("Ahmedabad", 23.0265, 72.6008),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (32, 20, 95, 75, 85, 75, 558),
+        headway_minutes=240,
+        first_hour=5,
+        last_hour=23,
+        route_name="12951 Mumbai Rajdhani Express",
+        departure_minutes_ist=(420, 1020, 1380),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12953-AK",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (34, 155, 85, 710),
+        headway_minutes=300,
+        route_name="12953 August Kranti Rajdhani Express",
+        departure_minutes_ist=(510, 1030, 1310),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "22221-CSMT",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Nashik Road", 19.9467, 73.8427),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (12, 42, 120, 410, 290, 165),
+        headway_minutes=360,
+        route_name="22221 CSMT–Nizamuddin Rajdhani",
+        departure_minutes_ist=(360, 960, 1280),
+        runs_daily=False,
+        operating_days=("Mon", "Wed", "Fri", "Sat"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12903-GOLD",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("New Delhi", 28.6429, 77.2191),
+            ("Amritsar Jn", 31.6331, 74.8673),
+        ],
+        (35, 165, 95, 845, 420),
+        headway_minutes=360,
+        route_name="12903 Golden Temple Mail",
+        departure_minutes_ist=(480, 1125, 1410),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12925-PASCHIM",
+        [
+            ("Bandra Terminus", 19.0628, 72.8413),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("New Delhi", 28.6429, 77.2191),
+            ("Chandigarh", 30.7016, 76.8220),
+        ],
+        (32, 180, 105, 930, 220),
+        headway_minutes=360,
+        route_name="12925 Paschim Superfast Express",
+        departure_minutes_ist=(685, 1185, 1365),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12109-EXP",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Igatpuri", 19.6967, 73.5625),
+            ("Nashik Road", 19.9467, 73.8427),
+        ],
+        (12, 25, 18, 82, 42),
+        headway_minutes=110,
+        first_hour=5,
+        last_hour=23,
+        route_name="12109 Panchavati Express",
+        departure_minutes_ist=(390, 720, 1095, 1350),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "22119-TEJAS",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Panvel Express", 18.9894, 73.1204),
+            ("Ratnagiri", 16.9902, 73.3120),
+            ("Madgaon (Goa)", 15.2693, 73.9693),
+        ],
+        (12, 26, 38, 220, 210),
+        headway_minutes=180,
+        first_hour=5,
+        last_hour=23,
+        route_name="22119 Tejas Superfast Express",
+        departure_minutes_ist=(350, 750, 1140, 1390),
+        runs_daily=False,
+        operating_days=("Tue", "Thu", "Sat"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12701-EXP",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Pune", 18.5289, 73.8745),
+            ("Solapur", 17.6599, 75.9064),
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+            ("Bengaluru City", 12.9781, 77.5697),
+        ],
+        (12, 25, 18, 130, 210, 230, 540),
+        headway_minutes=180,
+        route_name="12701 Hussain Sagar / Udyan Express",
+        departure_minutes_ist=(485, 890, 1290),
+        runs_daily=True,
+    )
+
+    # 11. MSRTC Express & Interstate Buses (Shivneri / Intercity ST)
+    add_bidirectional_line(
+        "MSRTC",
+        "SHIVNERI-EXP",
+        [
+            ("Dadar East ST", 19.0168, 72.8473),
+            ("Sion Circle ST", 19.0434, 72.8634),
+            ("Vashi ST", 19.0637, 72.9986),
+            ("Panvel ST", 18.9894, 73.1204),
+            ("Lonavala ST", 18.7557, 73.4091),
+            ("Pune Shivajinagar ST", 18.5308, 73.8475),
+        ],
+        (14, 24, 26, 60, 75),
+        headway_minutes=30,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-SURAT-EXP",
+        [
+            ("Borivali ST", 19.2291, 72.8573),
+            ("Mira Road ST", 19.2813, 72.8562),
+            ("Vasai Bypass ST", 19.3818, 72.8323),
+            ("Vapi ST (Gujarat)", 20.3714, 72.9056),
+            ("Surat ST (Gujarat)", 21.2015, 72.8415),
+        ],
+        (18, 22, 130, 120),
+        headway_minutes=60,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-NASHIK-EXP",
+        [
+            ("Dadar East ST", 19.0168, 72.8473),
+            ("Thane Vandana ST", 19.1932, 72.9688),
+            ("Igatpuri ST", 19.6967, 73.5625),
+            ("Nashik CBS", 19.9975, 73.7898),
+        ],
+        (45, 115, 65),
+        headway_minutes=45,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-GOA-EXP",
+        [
+            ("Mumbai Central ST", 18.9707, 72.8195),
+            ("Sion Circle ST", 19.0434, 72.8634),
+            ("Vashi ST", 19.0637, 72.9986),
+            ("Panvel ST", 18.9894, 73.1204),
+            ("Chiplun ST", 17.5323, 73.5162),
+            ("Panaji ST (Goa)", 15.4909, 73.8278),
+        ],
+        (22, 24, 26, 260, 310),
+        headway_minutes=120,
+        first_hour=5,
+        last_hour=23,
+    )
+
+    # 12. Pan-India Indian Railways Express Trunk Corridors
+    add_bidirectional_line(
+        "IR",
+        "12301-RAJDHANI",
+        [
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+            ("Dhanbad", 23.7905, 86.4295),
+            ("Patna Jn", 25.6039, 85.1376),
+            ("Varanasi Jn", 25.3272, 82.9869),
+            ("Kanpur Central", 26.4539, 80.3512),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (210, 230, 145, 220, 290),
+        headway_minutes=180,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12002-SHATABDI",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Gurgaon", 28.4894, 77.0110),
+            ("Jaipur Jn", 26.9196, 75.7878),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("Gwalior", 26.2124, 78.1772),
+            ("Bhopal Jn", 23.2689, 77.4135),
+        ],
+        (35, 195, 145, 78, 225),
+        headway_minutes=150,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12007-SHATABDI",
+        [
+            ("Chennai Central", 13.0827, 80.2750),
+            ("Katpadi (Vellore)", 12.9718, 79.1381),
+            ("Bengaluru City", 12.9781, 77.5697),
+            ("Mysuru Jn", 12.3168, 76.6458),
+        ],
+        (105, 195, 125),
+        headway_minutes=120,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12759-CHARMINAR",
+        [
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+            ("Kazipet", 17.9734, 79.5117),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Ongole", 15.5057, 80.0499),
+            ("Chennai Central", 13.0827, 80.2750),
+        ],
+        (110, 145, 115, 220),
+        headway_minutes=150,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12617-MANGALA",
+        [
+            ("Ernakulam Jn (Kochi)", 9.9693, 76.2907),
+            ("Kozhikode", 11.2476, 75.7810),
+            ("Mangaluru", 12.8639, 74.8424),
+            ("Madgaon (Goa)", 15.2693, 73.9693),
+            ("Pune", 18.5289, 73.8745),
+        ],
+        (195, 210, 270, 390),
+        headway_minutes=180,
+        first_hour=5,
+        last_hour=23,
+    )
+
+    # 13. Pan-India City Metro Rapid Lines (Delhi, Bengaluru, Chennai, Hyderabad, Kolkata)
+    add_bidirectional_line(
+        "METRO",
+        "DMRC-YELLOW",
+        [
+            ("Kashmere Gate Metro", 28.6675, 77.2282),
+            ("New Delhi Metro", 28.6429, 77.2219),
+            ("Rajiv Chowk (CP)", 28.6328, 77.2197),
+            ("Hauz Khas Metro", 28.5433, 77.2066),
+            ("Huda City Centre (Gurgaon)", 28.4593, 77.0725),
+        ],
+        (6, 4, 18, 22),
+        headway_minutes=5,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "METRO",
+        "BMRCL-PURPLE",
+        [
+            ("Whitefield Metro", 12.9964, 77.7611),
+            ("Indiranagar Metro", 12.9784, 77.6408),
+            ("MG Road Metro (Bengaluru)", 12.9756, 77.6066),
+            ("Majestic Metro (Bengaluru)", 12.9757, 77.5728),
+            ("Kengeri Metro", 12.9077, 77.4762),
+        ],
+        (22, 8, 9, 21),
+        headway_minutes=6,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "METRO",
+        "CMRL-BLUE",
+        [
+            ("Chennai Central Metro", 13.0819, 80.2735),
+            ("Thousand Lights Metro", 13.0581, 80.2572),
+            ("Guindy Metro", 13.0094, 80.2132),
+            ("Chennai Airport Metro", 12.9810, 80.1636),
+        ],
+        (8, 12, 10),
+        headway_minutes=7,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "METRO",
+        "HMRL-RED",
+        [
+            ("Miyapur Metro", 17.4963, 78.3729),
+            ("Ameerpet Metro", 17.4357, 78.4446),
+            ("Nampally Metro", 17.3921, 78.4694),
+            ("LB Nagar Metro", 17.3493, 78.5502),
+        ],
+        (16, 12, 20),
+        headway_minutes=6,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "METRO",
+        "KMRC-BLUE",
+        [
+            ("Dakshineswar Metro", 22.6522, 88.3578),
+            ("Esplanade Metro (Kolkata)", 22.5646, 88.3516),
+            ("Park Street Metro", 22.5535, 88.3507),
+            ("Kavi Subhash Metro", 22.4720, 88.3976),
+        ],
+        (22, 3, 24),
+        headway_minutes=7,
+        first_hour=6,
+        last_hour=23,
+    )
+
+    # 14. Additional Pan-India Express Rail & Interstate Bus Hubs
+    add_bidirectional_line(
+        "IR",
+        "12289-DURONTO",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Nashik Road", 19.9467, 73.8427),
+            ("Bhusawal Jn", 21.0416, 75.7880),
+            ("Nagpur Jn", 21.1502, 79.0882),
+            ("Bilaspur Jn", 22.0626, 82.1670),
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+        ],
+        (48, 120, 175, 290, 320, 490),
+        headway_minutes=210,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12004-SWARNA",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Aligarh Jn", 27.8935, 78.0802),
+            ("Kanpur Central", 26.4539, 80.3512),
+            ("Lucknow Charbagh", 26.8317, 80.9191),
+            ("Ayodhya Cantt", 26.7745, 82.1380),
+            ("Patna Jn", 25.6039, 85.1376),
+            ("Guwahati", 26.1822, 91.7510),
+        ],
+        (95, 195, 55, 115, 240, 720),
+        headway_minutes=180,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12005-KALKA",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Ambala Cantt", 30.3398, 76.8286),
+            ("Chandigarh", 30.7016, 76.8220),
+            ("Ludhiana Jn", 30.9130, 75.8473),
+            ("Jalandhar City", 31.3316, 75.5880),
+            ("Amritsar Jn", 31.6331, 74.8673),
+        ],
+        (135, 32, 65, 48, 62),
+        headway_minutes=150,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12841-COROMANDEL",
+        [
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+            ("Kharagpur Jn", 22.3396, 87.3250),
+            ("Bhubaneswar", 20.2666, 85.8436),
+            ("Visakhapatnam", 17.7219, 83.2896),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Chennai Central", 13.0827, 80.2750),
+        ],
+        (95, 245, 340, 265, 330),
+        headway_minutes=180,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12625-KERALA-EXP",
+        [
+            ("Thiruvananthapuram Central", 8.4875, 76.9525),
+            ("Ernakulam Jn (Kochi)", 9.9693, 76.2907),
+            ("Coimbatore Jn", 10.9968, 76.9669),
+            ("Tirupati", 13.6285, 79.4192),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Indore Jn", 22.7177, 75.8682),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (210, 185, 320, 780, 195, 560),
+        headway_minutes=210,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "GSRTC-VOLVO-EXP",
+        [
+            ("Ahmedabad Paldi ST", 23.0124, 72.5637),
+            ("Vadodara CBS", 22.3100, 73.1782),
+            ("Surat ST (Gujarat)", 21.2015, 72.8415),
+            ("Rajkot ST", 22.2974, 70.8022),
+        ],
+        (115, 145, 240),
+        headway_minutes=60,
+        first_hour=5,
+        last_hour=23,
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "KSRTC-AIRAVAT-EXP",
+        [
+            ("Bengaluru Majestic Bus Stand", 12.9767, 77.5713),
+            ("Mysuru Suburban ST", 12.3133, 76.6537),
+            ("Coimbatore Omni ST", 11.0168, 76.9685),
+            ("Kochi Vyttila Hub", 9.9658, 76.3188),
+        ],
+        (180, 210, 195),
+        headway_minutes=60,
+        first_hour=5,
+        last_hour=23,
+        route_name="KSRTC Airavat Club Class Volvo AC",
+    )
+
+    # 15. Vande Bharat, Shatabdi, Garib Rath & Cross-India Rajdhani Express
+    add_bidirectional_line(
+        "IR",
+        "20901-VB",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("Ahmedabad", 23.0265, 72.6008),
+        ],
+        (25, 130, 72, 68),
+        headway_minutes=240,
+        route_name="20901 Vande Bharat Express (Mumbai–Ahmedabad)",
+        departure_minutes_ist=(360, 840, 1200),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "22225-VB",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Pune", 18.5289, 73.8745),
+            ("Solapur", 17.6599, 75.9064),
+        ],
+        (11, 35, 115, 175),
+        headway_minutes=360,
+        route_name="22225 CSMT–Solapur Vande Bharat Express",
+        departure_minutes_ist=(390, 965),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12909-GARIB",
+        [
+            ("Bandra Terminus", 19.0628, 72.8413),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (26, 155, 82, 710),
+        headway_minutes=360,
+        route_name="12909 Garib Rath AC Express (Mumbai–Delhi)",
+        departure_minutes_ist=(1050,),
+        runs_daily=False,
+        operating_days=("Tue", "Thu", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "22691-RAJ",
+        [
+            ("Bengaluru City", 12.9781, 77.5697),
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+            ("Nagpur Jn", 21.1502, 79.0882),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (610, 480, 320, 495),
+        headway_minutes=480,
+        route_name="22691 Bengaluru–Delhi Rajdhani Express",
+        departure_minutes_ist=(1200,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12957-RAJ",
+        [
+            ("Ahmedabad", 23.0265, 72.6008),
+            ("Jaipur Jn", 26.9196, 75.7878),
+            ("Gurgaon", 28.4894, 77.0110),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (510, 210, 42),
+        headway_minutes=480,
+        route_name="12957 Swarna Jayanti Rajdhani Express",
+        departure_minutes_ist=(1065,),
+        runs_daily=True,
+    )
+
+    # 16. Complete Vande Bharat Network + Major Pan-India Express, Mail, Shatabdi & Regional EMUs
+    add_bidirectional_line(
+        "IR",
+        "20607-VB",
+        [
+            ("Chennai Central", 13.0827, 80.2750),
+            ("Katpadi (Vellore)", 12.9718, 79.1381),
+            ("Bengaluru City", 12.9781, 77.5697),
+            ("Mysuru Jn", 12.3168, 76.6458),
+        ],
+        (95, 165, 115),
+        headway_minutes=480,
+        route_name="20607 Vande Bharat Express (Chennai–Mysuru)",
+        departure_minutes_ist=(350, 780),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "22436-VB",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Kanpur Central", 26.4539, 80.3512),
+            ("Prayagraj Jn", 25.4448, 81.8295),
+            ("Varanasi Jn", 25.3272, 82.9869),
+        ],
+        (248, 110, 122),
+        headway_minutes=480,
+        route_name="22436 Vande Bharat Express (Delhi–Varanasi)",
+        departure_minutes_ist=(360, 900),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Wed", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "20171-VB",
+        [
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Jhansi Jn", 25.4484, 78.5562),
+            ("Gwalior", 26.2124, 78.1772),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (175, 58, 74, 155),
+        headway_minutes=480,
+        route_name="20171 Bhopal–New Delhi Vande Bharat Express",
+        departure_minutes_ist=(340, 880),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Wed", "Thu", "Fri", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "22301-VB",
+        [
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+            ("Bolpur Shantiniketan", 23.6688, 87.6904),
+            ("Malda Town", 25.0029, 88.1337),
+            ("New Jalpaiguri (Siliguri)", 26.6841, 88.4422),
+        ],
+        (115, 130, 205),
+        headway_minutes=480,
+        route_name="22301 Howrah–NJP Vande Bharat Express",
+        departure_minutes_ist=(355,),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "20977-VB",
+        [
+            ("Ajmer Jn", 26.4567, 74.6378),
+            ("Jaipur Jn", 26.9196, 75.7878),
+            ("Gurgaon", 28.4894, 77.0110),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (110, 175, 40),
+        headway_minutes=480,
+        route_name="20977 Ajmer–Jaipur–Delhi Vande Bharat Express",
+        departure_minutes_ist=(380, 1120),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "20701-VB",
+        [
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+            ("Nalgonda", 17.0575, 79.2684),
+            ("Guntur Jn", 16.3007, 80.4428),
+            ("Ongole", 15.5057, 80.0499),
+            ("Tirupati", 13.6285, 79.4192),
+        ],
+        (95, 125, 85, 195),
+        headway_minutes=480,
+        route_name="20701 Secunderabad–Tirupati Vande Bharat Express",
+        departure_minutes_ist=(375,),
+        runs_daily=False,
+        operating_days=("Mon", "Wed", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "20833-VB",
+        [
+            ("Visakhapatnam", 17.7219, 83.2896),
+            ("Rajahmundry", 16.9891, 81.7877),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+        ],
+        (135, 115, 255),
+        headway_minutes=480,
+        route_name="20833 Vizag–Secunderabad Vande Bharat Express",
+        departure_minutes_ist=(345, 900),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Wed", "Thu", "Fri", "Sat"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "20641-VB",
+        [
+            ("Bengaluru City", 12.9781, 77.5697),
+            ("Tumakuru", 13.3409, 77.1010),
+            ("Davangere", 14.4644, 75.9218),
+            ("Hubballi Jn", 15.3458, 75.1469),
+            ("Dharwad", 15.4589, 75.0078),
+        ],
+        (55, 175, 125, 28),
+        headway_minutes=480,
+        route_name="20641 Bengaluru–Hubballi–Dharwad Vande Bharat",
+        departure_minutes_ist=(345,),
+        runs_daily=False,
+        operating_days=("Mon", "Wed", "Thu", "Fri", "Sat", "Sun"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12137-PNJB",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Nashik Road", 19.9467, 73.8427),
+            ("Bhusawal Jn", 21.0416, 75.7880),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Jhansi Jn", 25.4484, 78.5562),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (15, 45, 130, 175, 360, 220, 185, 195),
+        headway_minutes=480,
+        route_name="12137 Punjab Mail (Mumbai–Delhi)",
+        departure_minutes_ist=(1175,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "11057-ASR",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Nashik Road", 19.9467, 73.8427),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("New Delhi", 28.6429, 77.2191),
+            ("Ambala Cantt", 30.3398, 76.8286),
+            ("Amritsar Jn", 31.6331, 74.8673),
+        ],
+        (16, 28, 175, 510, 620, 210, 225),
+        headway_minutes=480,
+        route_name="11057 CSMT–Amritsar Express",
+        departure_minutes_ist=(1410,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12125-PRAGATI",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Panvel Express", 18.9894, 73.1204),
+            ("Karjat", 18.9107, 73.3235),
+            ("Lonavala", 18.7557, 73.4091),
+            ("Pune", 18.5289, 73.8745),
+        ],
+        (14, 48, 32, 30, 58),
+        headway_minutes=360,
+        route_name="12125 Pragati Express (Mumbai–Pune)",
+        departure_minutes_ist=(985,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "17411-MAHA",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Pune", 18.5289, 73.8745),
+            ("Satara", 17.6805, 74.0183),
+            ("Kolhapur", 16.7050, 74.2433),
+        ],
+        (14, 45, 145, 155, 195),
+        headway_minutes=480,
+        route_name="17411 Mahalaxmi Express (Mumbai–Kolhapur)",
+        departure_minutes_ist=(1220,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "11301-UDYAN",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Pune", 18.5289, 73.8745),
+            ("Solapur", 17.6599, 75.9064),
+            ("Bengaluru City", 12.9781, 77.5697),
+        ],
+        (15, 45, 145, 225, 760),
+        headway_minutes=480,
+        route_name="11301 Udyan Express (Mumbai–Bengaluru)",
+        departure_minutes_ist=(490,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12809-HWH",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Dadar Express", 19.0178, 72.8436),
+            ("Kalyan Express", 19.2352, 73.1306),
+            ("Bhusawal Jn", 21.0416, 75.7880),
+            ("Nagpur Jn", 21.1502, 79.0882),
+            ("Raipur Jn", 21.2568, 81.6296),
+            ("Bilaspur Jn", 22.0626, 82.1670),
+            ("Tatanagar Jn", 22.7689, 86.2028),
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+        ],
+        (15, 44, 305, 315, 265, 95, 295, 235),
+        headway_minutes=480,
+        route_name="12809 Mumbai–Howrah Mail via Nagpur",
+        departure_minutes_ist=(1270,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12141-PPTA",
+        [
+            ("Kurla LTT Express", 19.0689, 72.8919),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Nashik Road", 19.9467, 73.8427),
+            ("Bhusawal Jn", 21.0416, 75.7880),
+            ("Jabalpur Jn", 23.1645, 79.9511),
+            ("Prayagraj Jn", 25.4448, 81.8295),
+            ("Patna Jn", 25.6039, 85.1376),
+        ],
+        (22, 165, 175, 345, 275, 260),
+        headway_minutes=480,
+        route_name="12141 LTT–Patliputra (Patna) SF Express",
+        departure_minutes_ist=(1415,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12955-JP",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("Kota Jn", 25.2229, 75.8794),
+            ("Jaipur Jn", 26.9196, 75.7878),
+        ],
+        (34, 170, 95, 395, 210),
+        headway_minutes=480,
+        route_name="12955 Mumbai–Jaipur Superfast Express",
+        departure_minutes_ist=(1145,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12961-AVANTIKA",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("Ujjain Jn", 23.1793, 75.7849),
+            ("Indore Jn", 22.7177, 75.8682),
+        ],
+        (34, 165, 95, 330, 80),
+        headway_minutes=480,
+        route_name="12961 Avantika Express (Mumbai–Indore)",
+        departure_minutes_ist=(1255,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12009-SHATABDI",
+        [
+            ("Mumbai Central Express", 18.9707, 72.8195),
+            ("Borivali Express", 19.2291, 72.8573),
+            ("Vapi (Gujarat)", 20.3714, 72.9056),
+            ("Surat (Gujarat)", 21.2049, 72.8411),
+            ("Vadodara", 22.3106, 73.1812),
+            ("Ahmedabad", 23.0265, 72.6008),
+        ],
+        (28, 95, 65, 80, 78),
+        headway_minutes=480,
+        route_name="12009 Mumbai–Ahmedabad Shatabdi Express",
+        departure_minutes_ist=(380,),
+        runs_daily=False,
+        operating_days=("Mon", "Tue", "Wed", "Thu", "Fri", "Sat"),
+    )
+    add_bidirectional_line(
+        "IR",
+        "16345-NETRAVATI",
+        [
+            ("Kurla LTT Express", 19.0689, 72.8919),
+            ("Thane Express", 19.1860, 72.9758),
+            ("Panvel Express", 18.9894, 73.1204),
+            ("Ratnagiri", 16.9902, 73.3120),
+            ("Madgaon (Goa)", 15.2693, 73.9693),
+            ("Mangaluru", 12.8639, 74.8424),
+            ("Kozhikode", 11.2476, 75.7810),
+            ("Ernakulam Jn (Kochi)", 9.9693, 76.2907),
+            ("Thiruvananthapuram Central", 8.4875, 76.9525),
+        ],
+        (22, 42, 235, 220, 310, 210, 195, 240),
+        headway_minutes=480,
+        route_name="16345 Netravati Express (Mumbai–Kerala)",
+        departure_minutes_ist=(700,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12627-KARNATAKA",
+        [
+            ("Bengaluru City", 12.9781, 77.5697),
+            ("Daund / Solapur", 17.6599, 75.9064),
+            ("Pune", 18.5289, 73.8745),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Jhansi Jn", 25.4484, 78.5562),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (680, 220, 610, 210, 175, 195),
+        headway_minutes=480,
+        route_name="12627 Karnataka Express (Bengaluru–New Delhi)",
+        departure_minutes_ist=(1160,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12621-TNEXP",
+        [
+            ("Chennai Central", 13.0827, 80.2750),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Nagpur Jn", 21.1502, 79.0882),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Jhansi Jn", 25.4484, 78.5562),
+            ("Agra Cantt", 27.1578, 77.9896),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (360, 560, 320, 200, 170, 180),
+        headway_minutes=480,
+        route_name="12621 Tamil Nadu Express (Chennai–New Delhi)",
+        departure_minutes_ist=(1320,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12723-TELANGANA",
+        [
+            ("Secunderabad (Hyderabad)", 17.4344, 78.5013),
+            ("Kazipet", 17.9734, 79.5117),
+            ("Nagpur Jn", 21.1502, 79.0882),
+            ("Bhopal Jn", 23.2689, 77.4135),
+            ("Jhansi Jn", 25.4484, 78.5562),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (110, 370, 315, 195, 320),
+        headway_minutes=480,
+        route_name="12723 Telangana Express (Hyderabad–Delhi)",
+        departure_minutes_ist=(385,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12309-PATRAJ",
+        [
+            ("Patna Jn", 25.6039, 85.1376),
+            ("Prayagraj Jn", 25.4448, 81.8295),
+            ("Kanpur Central", 26.4539, 80.3512),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (250, 130, 310),
+        headway_minutes=480,
+        route_name="12309 Patna–New Delhi Rajdhani Express",
+        departure_minutes_ist=(1150,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12801-PURUSH",
+        [
+            ("Puri", 19.8135, 85.8312),
+            ("Bhubaneswar", 20.2666, 85.8436),
+            ("Cuttack", 20.4648, 85.9012),
+            ("Tatanagar Jn", 22.7689, 86.2028),
+            ("Gaya Jn", 24.8054, 84.9990),
+            ("Prayagraj Jn", 25.4448, 81.8295),
+            ("Kanpur Central", 26.4539, 80.3512),
+            ("New Delhi", 28.6429, 77.2191),
+        ],
+        (70, 38, 345, 290, 260, 145, 330),
+        headway_minutes=480,
+        route_name="12801 Purushottam Express (Puri–Delhi)",
+        departure_minutes_ist=(1315,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12839-MASHWH",
+        [
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+            ("Kharagpur Jn", 22.3396, 87.3250),
+            ("Bhubaneswar", 20.2666, 85.8436),
+            ("Visakhapatnam", 17.7219, 83.2896),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Chennai Central", 13.0827, 80.2750),
+        ],
+        (105, 270, 380, 295, 360),
+        headway_minutes=480,
+        route_name="12839 Howrah–Chennai Mail",
+        departure_minutes_ist=(1425,),
+        runs_daily=True,
+    )
+    # Regional Suburban EMU Networks (Pune, Chennai, Hyderabad, Kolkata) & City Metros
+    add_bidirectional_line(
+        "RAIL",
+        "PUNE-LONAVALA-EMU",
+        [
+            ("Pune Jn Local", 18.5289, 73.8745),
+            ("Shivajinagar", 18.5323, 73.8453),
+            ("Pimpri", 18.6279, 73.7997),
+            ("Chinchwad", 18.6403, 73.7824),
+            ("Talegaon", 18.7351, 73.6758),
+            ("Lonavala Local", 18.7557, 73.4091),
+        ],
+        (6, 16, 5, 16, 32),
+        headway_minutes=25,
+        route_name="Pune–Lonavala Suburban Local EMU",
+    )
+    add_bidirectional_line(
+        "RAIL",
+        "MAS-TAMBARAM-EMU",
+        [
+            ("Chennai Beach", 13.0919, 80.2921),
+            ("Chennai Egmore", 13.0732, 80.2609),
+            ("Guindy Local", 13.0087, 80.2127),
+            ("Tambaram", 12.9255, 80.1173),
+        ],
+        (10, 18, 22),
+        headway_minutes=12,
+        route_name="Chennai Suburban Local (Beach ↔ Tambaram)",
+    )
+    add_bidirectional_line(
+        "METRO",
+        "DMRC-BLUE",
+        [
+            ("Dwarka Sec 21 Metro", 28.5522, 77.0582),
+            ("Janakpuri West Metro", 28.6290, 77.0777),
+            ("Karol Bagh Metro", 28.6441, 77.1886),
+            ("Rajiv Chowk (CP)", 28.6328, 77.2197),
+            ("Mandi House Metro", 28.6255, 77.2342),
+            ("Noida Sec 18 Metro", 28.5708, 77.3261),
+            ("Noida Electronic City Metro", 28.6289, 77.3746),
+        ],
+        (16, 18, 8, 5, 16, 14),
+        headway_minutes=5,
+        route_name="Delhi Metro Blue Line (Dwarka ↔ Noida)",
+    )
+    add_bidirectional_line(
+        "METRO",
+        "PUNE-PURPLE",
+        [
+            ("PCMC Metro", 18.6298, 73.7997),
+            ("Kasamwadi / Bhosari Metro", 18.6105, 73.8165),
+            ("Shivajinagar Metro", 18.5323, 73.8453),
+            ("Civil Court Metro", 18.5284, 73.8548),
+            ("Swargate Metro", 18.5018, 73.8636),
+        ],
+        (5, 12, 4, 9),
+        headway_minutes=8,
+        route_name="Pune Metro Purple Line (PCMC ↔ Swargate)",
+    )
+
+    # 17. All-India City Buses & Interstate Express Bus Corridors
+    for b_code, b_name in [
+        ("DTC", "Delhi Transport Corporation (DTC City Bus)"),
+        ("BMTC", "Bengaluru Metropolitan Transport Corporation (BMTC)"),
+        ("PMPML", "Pune Mahanagar Parivahan (PMPML City Bus)"),
+        ("MTC", "Metropolitan Transport Corporation Chennai (MTC)"),
+        ("TSRTC", "Telangana State Road Transport (TSRTC)"),
+        ("STATE BUS", "All-India State Roadways Interstate Express"),
+    ]:
+        if b_code not in store.operators:
+            store.operators[b_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{b_code}"),
+                code=b_code,
+                name=b_name,
+                status="active",
+                live_gps_available=False,
+                last_feed_sync_at=now - timedelta(minutes=1),
+            )
+
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-KOLHAPUR-EXP",
+        [
+            ("Dadar East ST", 19.0168, 72.8473),
+            ("Panvel ST", 18.9894, 73.1204),
+            ("Pune Swargate ST", 18.5018, 73.8636),
+            ("Satara ST", 17.6805, 74.0183),
+            ("Kolhapur CBS ST", 16.7050, 74.2433),
+        ],
+        (50, 140, 130, 150),
+        headway_minutes=60,
+        route_name="MSRTC Shivshahi AC (Mumbai ↔ Kolhapur)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-SHIRDI-EXP",
+        [
+            ("Dadar East ST", 19.0168, 72.8473),
+            ("Thane Vandana ST", 19.1932, 72.9688),
+            ("Igatpuri ST", 19.6967, 73.5625),
+            ("Sinnar ST", 19.8450, 73.9980),
+            ("Shirdi ST", 19.7645, 74.4762),
+        ],
+        (45, 115, 55, 75),
+        headway_minutes=90,
+        route_name="MSRTC Mumbai ↔ Shirdi Express",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "RSRTC-VOLVO-EXP",
+        [
+            ("Delhi Kashmere Gate ISBT", 28.6675, 77.2282),
+            ("Gurgaon IFFCO Chowk ST", 28.4776, 77.0725),
+            ("Neemrana ST", 27.9889, 76.3834),
+            ("Jaipur Sindhi Camp ST", 26.9221, 75.7980),
+            ("Ajmer CBS ST", 26.4499, 74.6399),
+            ("Udaipur ST", 24.5713, 73.6915),
+        ],
+        (55, 115, 130, 145, 290),
+        headway_minutes=60,
+        route_name="RSRTC Goldline Volvo AC (Delhi ↔ Jaipur ↔ Udaipur)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "UPSRTC-JANRATH-EXP",
+        [
+            ("Delhi Anand Vihar ISBT", 28.6469, 77.3160),
+            ("Agra ISBT", 27.2116, 77.9682),
+            ("Kanpur Jhakarkati ST", 26.4499, 80.3420),
+            ("Lucknow Alambagh ISBT", 26.8147, 80.8962),
+            ("Prayagraj Civil Lines ST", 25.4484, 81.8322),
+            ("Varanasi Cantt ST", 25.3272, 82.9869),
+        ],
+        (195, 275, 95, 225, 160),
+        headway_minutes=60,
+        route_name="UPSRTC Janrath AC (Delhi ↔ Lucknow ↔ Varanasi)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "HRTC-HIMSUTA-EXP",
+        [
+            ("Delhi Kashmere Gate ISBT", 28.6675, 77.2282),
+            ("Panipat ST", 29.3909, 76.9635),
+            ("Ambala Cantt ST", 30.3398, 76.8286),
+            ("Chandigarh ISBT Sec 17", 30.7398, 76.7827),
+            ("Amritsar ISBT", 31.6340, 74.8810),
+        ],
+        (95, 125, 45, 240),
+        headway_minutes=60,
+        route_name="HRTC / PRTC Volvo AC (Delhi ↔ Chandigarh ↔ Amritsar)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "APSRTC-GARUDA-EXP",
+        [
+            ("Hyderabad MGBS Bus Stand", 17.3782, 78.4810),
+            ("Suryapet ST", 17.1399, 79.6239),
+            ("Vijayawada PNBS ST", 16.5105, 80.6177),
+            ("Rajahmundry ST", 17.0005, 81.8040),
+            ("Visakhapatnam RTC ST", 17.7245, 83.3068),
+        ],
+        (135, 145, 175, 220),
+        headway_minutes=75,
+        route_name="APSRTC / TSRTC Garuda AC (Hyderabad ↔ Vizag)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "TNSTC-SETC-EXP",
+        [
+            ("Chennai Kilambakkam / CMBT", 13.0674, 80.2054),
+            ("Katpadi / Vellore ST", 12.9165, 79.1325),
+            ("Hosur ST", 12.7409, 77.8253),
+            ("Bengaluru Majestic Bus Stand", 12.9767, 77.5713),
+        ],
+        (140, 165, 65),
+        headway_minutes=45,
+        route_name="KSRTC / SETC Express (Chennai ↔ Bengaluru)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "OSRTC-WBTC-EXP",
+        [
+            ("Kolkata Esplanade Bus Terminus", 22.5646, 88.3516),
+            ("Kharagpur Chowringhee ST", 22.3460, 87.2320),
+            ("Balasore ST", 21.4934, 86.9135),
+            ("Cuttack Badambadi ST", 20.4539, 85.8825),
+            ("Bhubaneswar Baramunda ISBT", 20.2788, 85.7989),
+            ("Puri ST", 19.8135, 85.8312),
+        ],
+        (130, 125, 185, 35, 75),
+        headway_minutes=90,
+        route_name="OSRTC / WBTC Intercity Volvo (Kolkata ↔ Puri)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "AICTSL-CHARTED-EXP",
+        [
+            ("Indore AICTSL Bus Stand", 22.7177, 75.8682),
+            ("Dewas ST", 22.9676, 76.0534),
+            ("Bhopal ISBT", 23.2313, 77.4412),
+        ],
+        (45, 165),
+        headway_minutes=30,
+        route_name="AICTSL Charted AC Bus (Indore ↔ Bhopal)",
+    )
+    # Metro City Local Bus Routes (Delhi DTC, Bengaluru BMTC, Pune PMPML, Hyderabad TSRTC, Chennai MTC)
+    add_bidirectional_line(
+        "DTC",
+        "AC-764",
+        [
+            ("New Delhi Rly Bus Stand", 28.6429, 77.2191),
+            ("Connaught Place Stop", 28.6315, 77.2167),
+            ("AIIMS Bus Stop", 28.5672, 77.2100),
+            ("Hauz Khas Bus Stop", 28.5433, 77.2066),
+            ("Dwarka Sec 21 Bus Stand", 28.5522, 77.0582),
+        ],
+        (8, 18, 10, 34),
+        headway_minutes=12,
+        route_name="DTC AC-764 (New Delhi ↔ CP ↔ Dwarka)",
+    )
+    add_bidirectional_line(
+        "BMTC",
+        "KIA-7A",
+        [
+            ("Bengaluru Majestic Bus Stand", 12.9767, 77.5713),
+            ("MG Road Bus Stop", 12.9756, 77.6066),
+            ("Indiranagar Bus Stop", 12.9784, 77.6408),
+            ("Whitefield Bus Stand", 12.9964, 77.7611),
+        ],
+        (15, 14, 32),
+        headway_minutes=12,
+        route_name="BMTC Vajra AC KIA-7A (Majestic ↔ Whitefield)",
+    )
+    add_bidirectional_line(
+        "PMPML",
+        "AC-BRTS-1",
+        [
+            ("Pune Station Bus Stand", 18.5289, 73.8745),
+            ("Shivajinagar Bus Stand", 18.5308, 73.8475),
+            ("Swargate Bus Stand", 18.5018, 73.8636),
+            ("Hinjewadi Phase 2 ST", 18.5913, 73.7389),
+        ],
+        (12, 14, 40),
+        headway_minutes=15,
+        route_name="PMPML e-Bus (Pune Station ↔ Hinjewadi)",
+    )
+    add_bidirectional_line(
+        "MTC",
+        "MTC-21G",
+        [
+            ("Chennai Broadway ST", 13.0882, 80.2836),
+            ("Chennai Central Bus Stop", 13.0827, 80.2750),
+            ("Thousand Lights Bus Stop", 13.0581, 80.2572),
+            ("Guindy Bus Stand", 13.0094, 80.2132),
+            ("Tambaram Bus Stand", 12.9255, 80.1173),
+        ],
+        (6, 14, 18, 28),
+        headway_minutes=12,
+        route_name="MTC Chennai 21G (Broadway ↔ Tambaram)",
+    )
+    add_bidirectional_line(
+        "TSRTC",
+        "TSRTC-127K",
+        [
+            ("Secunderabad Bus Stand", 17.4344, 78.5013),
+            ("Ameerpet Bus Stop", 17.4357, 78.4446),
+            ("HITEC City Bus Stand", 17.4435, 78.3772),
+            ("Gachibowli Bus Stand", 17.4401, 78.3489),
+        ],
+        (18, 24, 14),
+        headway_minutes=12,
+        route_name="TSRTC Metro Deluxe (Secunderabad ↔ Gachibowli)",
+    )
+
+    # 18. Pan-India Tier-2 & Tier-3 Rail & Express Bus Corridors (zero-setup complete India coverage)
+    add_bidirectional_line(
+        "IR",
+        "12055-DDN",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Ghaziabad Jn", 28.6512, 77.4280),
+            ("Haridwar Jn", 29.9457, 78.1642),
+            ("Dehradun", 30.3165, 78.0322),
+        ],
+        (32, 200, 95),
+        headway_minutes=360,
+        route_name="12055 Dehradun Jan Shatabdi Express",
+        departure_minutes_ist=(920, 410),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12005-KLK",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Ambala Cantt", 30.3435, 76.8286),
+            ("Chandigarh Jn", 30.7016, 76.8214),
+            ("Shimla", 31.1048, 77.1734),
+        ],
+        (145, 40, 250),
+        headway_minutes=360,
+        route_name="12005 New Delhi–Chandigarh–Shimla Express",
+        departure_minutes_ist=(440, 1035),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12425-JAT",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Ludhiana Jn", 30.9120, 75.8490),
+            ("Jammu Tawi", 32.7076, 74.8728),
+        ],
+        (235, 255),
+        headway_minutes=480,
+        route_name="12425 New Delhi–Jammu Tawi Rajdhani",
+        departure_minutes_ist=(1240,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12555-GKP",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Kanpur Central", 26.4539, 80.3514),
+            ("Lucknow Charbagh", 26.8318, 80.9218),
+            ("Gorakhpur Jn", 26.7606, 83.3732),
+            ("Muzaffarpur Jn", 26.1209, 85.3910),
+            ("Darbhanga Jn", 26.1542, 85.8918),
+        ],
+        (310, 85, 260, 290, 95),
+        headway_minutes=360,
+        route_name="12555 Gorakhdham–Darbhanga Superfast",
+        departure_minutes_ist=(980, 1210),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12020-RNC",
+        [
+            ("Ranchi Jn", 23.3497, 85.3347),
+            ("Dhanbad Jn", 23.7957, 86.4304),
+            ("Asansol Jn", 23.6739, 86.9524),
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+        ],
+        (215, 65, 165),
+        headway_minutes=360,
+        route_name="12020 Ranchi–Dhanbad–Howrah Shatabdi",
+        departure_minutes_ist=(825, 365),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12833-HWH",
+        [
+            ("Nagpur Jn", 21.1519, 79.0882),
+            ("Durg Jn", 21.1904, 81.2849),
+            ("Raipur Jn", 21.2564, 81.6296),
+            ("Bilaspur Jn", 22.0797, 82.1391),
+            ("Tatanagar Jn", 22.7703, 86.2029),
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+        ],
+        (235, 45, 95, 345, 240),
+        headway_minutes=360,
+        route_name="12833 Central–Howrah Express",
+        departure_minutes_ist=(1070, 1435),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "18309-SBP",
+        [
+            ("Sambalpur Jn", 21.4669, 83.9812),
+            ("Cuttack Jn", 20.4625, 85.8830),
+            ("Bhubaneswar", 20.2666, 85.8436),
+        ],
+        (285, 40),
+        headway_minutes=240,
+        route_name="18309 Sambalpur–Bhubaneswar Intercity",
+        departure_minutes_ist=(360, 840),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12343-SGUJ",
+        [
+            ("Sealdah (Kolkata)", 22.5675, 88.3705),
+            ("Malda Town", 25.0108, 88.1411),
+            ("New Jalpaiguri (Siliguri)", 26.6852, 88.4418),
+        ],
+        (335, 240),
+        headway_minutes=360,
+        route_name="12343 Darjeeling Mail (Kolkata ↔ Siliguri)",
+        departure_minutes_ist=(1325,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12465-JU",
+        [
+            ("Jaipur Jn", 26.9196, 75.7878),
+            ("Ajmer Jn", 26.4557, 74.6378),
+            ("Jodhpur Jn", 26.2838, 73.0226),
+            ("Bikaner Jn", 28.0159, 73.3189),
+        ],
+        (120, 210, 255),
+        headway_minutes=300,
+        route_name="12465 Jaipur–Jodhpur–Bikaner Intercity Express",
+        departure_minutes_ist=(360, 720, 1080),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12964-UDZ",
+        [
+            ("Hazrat Nizamuddin (Delhi)", 28.5877, 77.2508),
+            ("Kota Jn", 25.2138, 75.8648),
+            ("Udaipur City", 24.5764, 73.6947),
+        ],
+        (375, 290),
+        headway_minutes=360,
+        route_name="12964 Mewar Superfast (Delhi ↔ Kota ↔ Udaipur)",
+        departure_minutes_ist=(1105,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12192-JBP",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Agra Cantt", 27.1591, 77.9899),
+            ("Gwalior Jn", 26.2183, 78.1828),
+            ("Bhopal Jn", 23.2689, 77.4136),
+            ("Jabalpur Jn", 23.1686, 79.9498),
+        ],
+        (135, 95, 310, 275),
+        headway_minutes=360,
+        route_name="12192 Shridham Superfast (Delhi ↔ Gwalior ↔ Jabalpur)",
+        departure_minutes_ist=(845, 1140),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12962-UJN",
+        [
+            ("Mumbai Central", 18.9696, 72.8193),
+            ("Surat", 21.2049, 72.8407),
+            ("Vadodara Jn", 22.3106, 73.1812),
+            ("Ratlam Jn", 23.3315, 75.0367),
+            ("Ujjain Jn", 23.1765, 75.7885),
+            ("Indore Jn", 22.7177, 75.8682),
+        ],
+        (195, 105, 220, 85, 70),
+        headway_minutes=360,
+        route_name="12962 Avantika Superfast (Mumbai ↔ Ujjain ↔ Indore)",
+        departure_minutes_ist=(1255,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "17057-NED",
+        [
+            ("CSMT Mumbai", 18.9398, 72.8355),
+            ("Kalyan Jn", 19.2351, 73.1305),
+            ("Nashik Road", 19.9510, 73.8421),
+            ("Aurangabad", 19.8620, 75.3119),
+            ("Nanded Jn", 19.1604, 77.3197),
+            ("Secunderabad Jn", 17.4344, 78.5013),
+        ],
+        (60, 175, 195, 240, 285),
+        headway_minutes=360,
+        route_name="17057 Devagiri Express (Mumbai ↔ Aurangabad ↔ Nanded)",
+        departure_minutes_ist=(1290,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12105-AMI",
+        [
+            ("CSMT Mumbai", 18.9398, 72.8355),
+            ("Nashik Road", 19.9510, 73.8421),
+            ("Jalgaon Jn", 21.0077, 75.5626),
+            ("Akola Jn", 20.7002, 77.0082),
+            ("Amravati", 20.9228, 77.7796),
+            ("Nagpur Jn", 21.1519, 79.0882),
+        ],
+        (220, 200, 145, 75, 155),
+        headway_minutes=360,
+        route_name="12105 Vidarbha Express (Mumbai ↔ Jalgaon ↔ Akola ↔ Amravati)",
+        departure_minutes_ist=(1145,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "11029-SLI",
+        [
+            ("CSMT Mumbai", 18.9398, 72.8355),
+            ("Pune Jn", 18.5289, 73.8745),
+            ("Satara", 17.6805, 74.0183),
+            ("Sangli", 16.8524, 74.5815),
+            ("Kolhapur", 16.7050, 74.2433),
+        ],
+        (225, 165, 125, 65),
+        headway_minutes=300,
+        route_name="11029 Koyna Express (Mumbai ↔ Pune ↔ Sangli ↔ Kolhapur)",
+        departure_minutes_ist=(520,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12635-MDU",
+        [
+            ("Chennai Egmore", 13.0732, 80.2609),
+            ("Tiruchirappalli (Trichy) Jn", 10.7905, 78.6856),
+            ("Madurai Jn", 9.9195, 78.1103),
+        ],
+        (315, 130),
+        headway_minutes=300,
+        route_name="12635 Vaigai Superfast (Chennai ↔ Trichy ↔ Madurai)",
+        departure_minutes_ist=(825,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12677-CBE",
+        [
+            ("KSR Bengaluru", 12.9784, 77.5714),
+            ("Salem Jn", 11.6643, 78.1132),
+            ("Coimbatore Jn", 10.9968, 76.9668),
+            ("Thrissur", 10.5200, 76.2100),
+            ("Ernakulam Jn (Kochi)", 9.9690, 76.2909),
+        ],
+        (205, 145, 115, 75),
+        headway_minutes=300,
+        route_name="12677 Ernakulam Intercity (Bengaluru ↔ Salem ↔ Thrissur)",
+        departure_minutes_ist=(370,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "16603-CLT",
+        [
+            ("Ernakulam Jn (Kochi)", 9.9690, 76.2909),
+            ("Thrissur", 10.5200, 76.2100),
+            ("Kozhikode", 11.2468, 75.7804),
+            ("Mangaluru Central", 12.8634, 74.8427),
+        ],
+        (75, 140, 235),
+        headway_minutes=240,
+        route_name="16603 Maveli Express (Kochi ↔ Kozhikode ↔ Mangaluru)",
+        departure_minutes_ist=(1170,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12779-UBL",
+        [
+            ("KSR Bengaluru", 12.9784, 77.5714),
+            ("Hubballi Jn", 15.3647, 75.1240),
+            ("Belagavi", 15.8497, 74.4977),
+            ("Pune Jn", 18.5289, 73.8745),
+        ],
+        (430, 125, 360),
+        headway_minutes=360,
+        route_name="12779 Rani Chennamma Express (Bengaluru ↔ Hubballi ↔ Belagavi)",
+        departure_minutes_ist=(1260,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "12760-WGL",
+        [
+            ("Secunderabad Jn", 17.4344, 78.5013),
+            ("Warangal", 17.9689, 79.5941),
+            ("Vijayawada Jn", 16.5186, 80.6199),
+            ("Nellore", 14.4426, 79.9865),
+            ("Chennai Central", 13.0827, 80.2750),
+        ],
+        (135, 195, 225, 165),
+        headway_minutes=360,
+        route_name="12760 Charminar Superfast (Hyderabad ↔ Warangal ↔ Nellore ↔ Chennai)",
+        departure_minutes_ist=(1095,),
+        runs_daily=True,
+    )
+    add_bidirectional_line(
+        "IR",
+        "16115-PDY",
+        [
+            ("Chennai Egmore", 13.0732, 80.2609),
+            ("Puducherry", 11.9265, 79.8270),
+        ],
+        (215,),
+        headway_minutes=240,
+        route_name="16115 Chennai–Puducherry Express",
+        departure_minutes_ist=(420, 1085),
+        runs_daily=True,
+    )
+
+    # All-India Tier-2 State Roadways Intercity Buses
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-UK-DEL",
+        [
+            ("Delhi Kashmiri Gate ISBT", 28.6675, 77.2282),
+            ("Haridwar ST", 29.9457, 78.1642),
+            ("Dehradun ISBT", 30.2896, 77.9977),
+        ],
+        (255, 85),
+        headway_minutes=45,
+        route_name="UTC Volvo / Express (Delhi ↔ Haridwar ↔ Dehradun)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-HR-SML",
+        [
+            ("Delhi Kashmiri Gate ISBT", 28.6675, 77.2282),
+            ("Chandigarh ISBT 43", 30.7155, 76.7436),
+            ("Shimla ISBT", 31.1048, 77.1520),
+        ],
+        (295, 210),
+        headway_minutes=60,
+        route_name="HRTC Himsuta Volvo (Delhi ↔ Chandigarh ↔ Shimla)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-RJ-JDH",
+        [
+            ("Jaipur Sindhi Camp ST", 26.9221, 75.7989),
+            ("Ajmer ST", 26.4499, 74.6399),
+            ("Jodhpur Paota ST", 26.2923, 73.0355),
+            ("Bikaner ST", 28.0229, 73.3119),
+        ],
+        (145, 235, 260),
+        headway_minutes=45,
+        route_name="RSRTC Express (Jaipur ↔ Jodhpur ↔ Bikaner)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-RJ-UDZ",
+        [
+            ("Jaipur Sindhi Camp ST", 26.9221, 75.7989),
+            ("Kota Nayapura ST", 25.1972, 75.8442),
+            ("Udaipur Udiapole ST", 24.5764, 73.6912),
+        ],
+        (275, 285),
+        headway_minutes=60,
+        route_name="RSRTC Deluxe (Jaipur ↔ Kota ↔ Udaipur)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-UP-GKP",
+        [
+            ("Lucknow Alambagh ISBT", 26.8124, 80.8994),
+            ("Gorakhpur Bus Stand", 26.7570, 83.3770),
+        ],
+        (315,),
+        headway_minutes=45,
+        route_name="UPSRTC Janrath AC (Lucknow ↔ Gorakhpur)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-MARATHWADA",
+        [
+            ("Pune Shivajinagar ST", 18.5308, 73.8475),
+            ("Aurangabad CBS", 19.8824, 75.3203),
+            ("Nanded ST", 19.1538, 77.3130),
+        ],
+        (285, 310),
+        headway_minutes=60,
+        route_name="MSRTC Shivshahi (Pune ↔ Aurangabad ↔ Nanded)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-VIDARBHA",
+        [
+            ("Jalgaon CBS", 21.0077, 75.5626),
+            ("Akola ST", 20.7002, 77.0082),
+            ("Amravati ST", 20.9320, 77.7523),
+            ("Nagpur Ganeshpeth ST", 21.1458, 79.0942),
+        ],
+        (195, 115, 165),
+        headway_minutes=60,
+        route_name="MSRTC Vidarbha Express (Jalgaon ↔ Akola ↔ Amravati ↔ Nagpur)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-TN-SOUTH",
+        [
+            ("Chennai CMBT ST", 13.0694, 80.2054),
+            ("Puducherry Bus Stand", 11.9328, 79.8214),
+            ("Trichy Central ST", 10.7995, 78.6820),
+            ("Madurai Mattuthavani ST", 9.9465, 78.1558),
+        ],
+        (195, 225, 155),
+        headway_minutes=45,
+        route_name="SETC TN Ultra Deluxe (Chennai ↔ Puducherry ↔ Trichy ↔ Madurai)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-KL-NORTH",
+        [
+            ("Kochi Vyttila Hub", 9.9672, 76.3183),
+            ("Thrissur Sakthan ST", 10.5174, 76.2158),
+            ("Kozhikode KSRTC ST", 11.2588, 75.7804),
+        ],
+        (105, 175),
+        headway_minutes=30,
+        route_name="KSRTC Minnal AC (Kochi ↔ Thrissur ↔ Kozhikode)",
+    )
+    add_bidirectional_line(
+        "STATE BUS",
+        "STATE-KA-NORTH",
+        [
+            ("Bengaluru Majestic ST", 12.9767, 77.5713),
+            ("Hubballi Old ST", 15.3519, 75.1376),
+            ("Belagavi CBT", 15.8597, 74.5145),
+        ],
+        (430, 125),
+        headway_minutes=45,
+        route_name="KSRTC Airavat Club (Bengaluru ↔ Hubballi ↔ Belagavi)",
+    )
+
+    # 19. Pan-India State Roadways & City Bus Corridors (GSRTC, RSRTC, UPSRTC, HRTC, KSRTC, APSRTC, TNSTC, WBTC, OSRTC, BSRTC, ASTC, JKSRTC, AMTS, CTU, JCTSL)
+    for b_code, b_name in [
+        ("GSRTC", "Gujarat State Road Transport Corporation (GSRTC Volvo/Express)"),
+        ("RSRTC", "Rajasthan State Road Transport Corporation (RSRTC)"),
+        ("UPSRTC", "Uttar Pradesh State Road Transport (UPSRTC Janrath/Volvo)"),
+        ("HRTC", "Himachal Road Transport Corporation (HRTC Himsuta)"),
+        ("KSRTC", "Karnataka & Kerala State Road Transport (KSRTC Airavat/Minnal)"),
+        ("APSRTC", "Andhra Pradesh State Road Transport (APSRTC Amaravati/Garuda)"),
+        ("TNSTC", "Tamil Nadu State Express Transport (TNSTC / SETC)"),
+        ("WBTC", "West Bengal Transport Corporation (WBTC AC/Volvo)"),
+        ("OSRTC", "Odisha State Road Transport Corporation (OSRTC)"),
+        ("BSRTC", "Bihar State Road Transport Corporation (BSRTC)"),
+        ("ASTC", "Assam State Transport Corporation (ASTC)"),
+        ("JKSRTC", "Jammu & Kashmir Road Transport Corporation (JKSRTC)"),
+        ("AMTS", "Ahmedabad BRTS & AMTS City Bus"),
+        ("CTU", "Chandigarh Transport Undertaking (CTU AC)"),
+        ("JCTSL", "Jaipur City Transport Services (JCTSL)"),
+    ]:
+        if b_code not in store.operators:
+            store.operators[b_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{b_code}"),
+                code=b_code,
+                name=b_name,
+                status="active",
+                live_gps_available=False,
+                last_feed_sync_at=now - timedelta(minutes=1),
+            )
+
+    # Metro & Capital City Bus Networks (Ahmedabad, Kolkata, Chandigarh, Jaipur, Delhi Airport/Outer, Bengaluru Airport, Hyderabad Pushpak, Chennai OMR)
+    add_bidirectional_line(
+        "AMTS",
+        "BRTS-R1",
+        [
+            ("Lal Darwaza AMTS ST", 23.0225, 72.5801),
+            ("Kalupur Railway Bus Stand", 23.0273, 72.6009),
+            ("Nehrunagar BRTS", 23.0235, 72.5446),
+            ("Iskcon Cross Road BRTS", 23.0279, 72.5067),
+            ("Bopal Approach ST", 23.0338, 72.4631),
+        ],
+        (10, 18, 14, 15),
+        headway_minutes=8,
+        route_name="Ahmedabad Janmarg BRTS R1 (Kalupur ↔ Iskcon ↔ Bopal)",
+    )
+    add_bidirectional_line(
+        "WBTC",
+        "WBTC-AC9",
+        [
+            ("Howrah Bus Terminus", 22.5839, 88.3426),
+            ("Esplanade Bus Stand", 22.5646, 88.3522),
+            ("Ultadanga Bus Stand", 22.5944, 88.3879),
+            ("Salt Lake Karunamoyee ST", 22.5833, 88.4198),
+            ("Newtown Bus Stand", 22.5867, 88.4748),
+        ],
+        (14, 18, 12, 16),
+        headway_minutes=12,
+        route_name="WBTC Volvo AC-9 (Howrah ↔ Esplanade ↔ Salt Lake ↔ Newtown)",
+    )
+    add_bidirectional_line(
+        "CTU",
+        "CTU-AC-1",
+        [
+            ("Chandigarh ISBT 17", 30.7398, 76.7821),
+            ("PGIMER Bus Stop", 30.7649, 76.7751),
+            ("Sector 22 Market ST", 30.7317, 76.7736),
+            ("Chandigarh ISBT 43", 30.7155, 76.7436),
+            ("Zirakpur Bus Stand", 30.6425, 76.8173),
+        ],
+        (12, 10, 12, 18),
+        headway_minutes=10,
+        route_name="CTU Electric AC-1 (ISBT 17 ↔ PGIMER ↔ ISBT 43 ↔ Zirakpur)",
+    )
+    add_bidirectional_line(
+        "JCTSL",
+        "JCTSL-AC2",
+        [
+            ("Jaipur Sindhi Camp ST", 26.9221, 75.7989),
+            ("Ajmeri Gate Bus Stop", 26.9154, 75.8189),
+            ("Tonk Phatak ST", 26.8768, 75.7995),
+            ("Malviya Nagar JCTSL", 26.8549, 75.8243),
+            ("Sanganer Airport ST", 26.8242, 75.8122),
+        ],
+        (10, 14, 12, 14),
+        headway_minutes=12,
+        route_name="JCTSL AC-2 Low Floor (Sindhi Camp ↔ Tonk Rd ↔ Airport)",
+    )
+    add_bidirectional_line(
+        "DTC",
+        "DTC-OMS",
+        [
+            ("Delhi Kashmiri Gate ISBT", 28.6675, 77.2282),
+            ("Anand Vihar ISBT", 28.6469, 77.3160),
+            ("AIIMS Bus Stop", 28.5672, 77.2100),
+            ("Dhaula Kuan Bus Stand", 28.5919, 77.1616),
+            ("Gurugram IFFCO Chowk ST", 28.4774, 77.0725),
+        ],
+        (24, 28, 16, 24),
+        headway_minutes=15,
+        route_name="DTC AC Outer Mudrika (ISBT ↔ Anand Vihar ↔ AIIMS ↔ Gurugram)",
+    )
+    add_bidirectional_line(
+        "BMTC",
+        "BMTC-KIA9",
+        [
+            ("Bengaluru Majestic ST", 12.9767, 77.5713),
+            ("Mekhri Circle ST", 13.0125, 77.5837),
+            ("Hebbal Bus Stand", 13.0354, 77.5988),
+            ("Yelahanka ST", 13.1007, 77.5963),
+            ("Kempegowda Int'l Airport (KIA)", 13.1986, 77.7066),
+        ],
+        (16, 12, 14, 28),
+        headway_minutes=15,
+        route_name="BMTC Vayu Vajra KIA-9 (Majestic ↔ Hebbal ↔ Bengaluru Airport)",
+    )
+    add_bidirectional_line(
+        "TSRTC",
+        "TSRTC-PUSHPAK",
+        [
+            ("Hyderabad MGBS Bus Stand", 17.3782, 78.4810),
+            ("Jubilee Hills Check Post ST", 17.4285, 78.4150),
+            ("Gachibowli Bus Stand", 17.4401, 78.3489),
+            ("Shamshabad RGI Airport ST", 17.2403, 78.4294),
+        ],
+        (24, 18, 28),
+        headway_minutes=20,
+        route_name="TSRTC Pushpak AC Airport Liner (MGBS ↔ Gachibowli ↔ RGIA)",
+    )
+    add_bidirectional_line(
+        "MTC",
+        "MTC-AC-570",
+        [
+            ("Chennai CMBT ST", 13.0694, 80.2054),
+            ("Guindy Bus Stand", 13.0094, 80.2132),
+            ("Adyar Bus Depot", 13.0012, 80.2565),
+            ("Sholinganallur OMR ST", 12.9010, 80.2279),
+        ],
+        (22, 16, 28),
+        headway_minutes=15,
+        route_name="MTC AC-570 (Koyambedu CMBT ↔ Guindy ↔ Adyar ↔ OMR)",
+    )
+
+    # Pan-India State Roadways Express & Volvo Corridors
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-GOA-EXP",
+        [
+            ("Mumbai Central ST", 18.9696, 72.8193),
+            ("Panvel ST", 18.9894, 73.1204),
+            ("Chiplun ST", 17.5323, 73.5177),
+            ("Kudal ST", 16.0135, 73.6889),
+            ("Panaji Kadamba ST (Goa)", 15.4926, 73.8380),
+        ],
+        (80, 225, 195, 110),
+        headway_minutes=90,
+        route_name="MSRTC Shivshahi AC (Mumbai ↔ Chiplun ↔ Panaji Goa)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MSRTC-BLR-EXP",
+        [
+            ("Pune Swargate ST", 18.5018, 73.8636),
+            ("Kolhapur ST", 16.7050, 74.2433),
+            ("Belagavi CBT", 15.8597, 74.5145),
+            ("Hubballi Old ST", 15.3519, 75.1376),
+            ("Bengaluru Majestic ST", 12.9767, 77.5713),
+        ],
+        (240, 125, 115, 420),
+        headway_minutes=60,
+        route_name="MSRTC–KSRTC Interstate Volvo (Pune ↔ Kolhapur ↔ Bengaluru)",
+    )
+    add_bidirectional_line(
+        "GSRTC",
+        "GSRTC-GJ-EXP",
+        [
+            ("Ahmedabad Gita Mandir ST", 23.0124, 72.5912),
+            ("Vadodara Central ST", 22.3106, 73.1812),
+            ("Bharuch Bus Stand", 21.7051, 72.9959),
+            ("Surat Central ST", 21.2049, 72.8407),
+            ("Vapi GSRTC ST", 20.3893, 72.9106),
+            ("Borivali Nanavati Bus Stand", 19.2290, 72.8567),
+        ],
+        (135, 95, 85, 130, 195),
+        headway_minutes=30,
+        route_name="GSRTC Volvo AC (Ahmedabad ↔ Vadodara ↔ Surat ↔ Mumbai)",
+    )
+    add_bidirectional_line(
+        "GSRTC",
+        "GSRTC-SAURASHTRA",
+        [
+            ("Ahmedabad Gita Mandir ST", 23.0124, 72.5912),
+            ("Rajkot Central ST", 22.2973, 70.8022),
+            ("Jamnagar GSRTC ST", 22.4707, 70.0577),
+            ("Dwarka Bus Stand", 22.2442, 68.9685),
+        ],
+        (255, 115, 165),
+        headway_minutes=45,
+        route_name="GSRTC Saurashtra Express (Ahmedabad ↔ Rajkot ↔ Dwarka)",
+    )
+    add_bidirectional_line(
+        "RSRTC",
+        "RSRTC-DEL-JP",
+        [
+            ("Delhi Bikaner House ST", 28.6105, 77.2295),
+            ("Gurugram IFFCO Chowk ST", 28.4774, 77.0725),
+            ("Jaipur Sindhi Camp ST", 26.9221, 75.7989),
+            ("Ajmer ST", 26.4499, 74.6399),
+        ],
+        (45, 270, 135),
+        headway_minutes=30,
+        route_name="RSRTC Goldline Volvo AC (Delhi ↔ Jaipur ↔ Ajmer)",
+    )
+    add_bidirectional_line(
+        "UPSRTC",
+        "UPSRTC-LKO-EXP",
+        [
+            ("Delhi Anand Vihar ISBT", 28.6469, 77.3160),
+            ("Agra ISBT", 27.2156, 77.9684),
+            ("Kanpur Jhakarkati ISBT", 26.4446, 80.3264),
+            ("Lucknow Alambagh ISBT", 26.8124, 80.8994),
+        ],
+        (210, 260, 105),
+        headway_minutes=40,
+        route_name="UPSRTC Janrath Volvo (Delhi ↔ Agra ↔ Kanpur ↔ Lucknow)",
+    )
+    add_bidirectional_line(
+        "UPSRTC",
+        "UPSRTC-BSB",
+        [
+            ("Lucknow Alambagh ISBT", 26.8124, 80.8994),
+            ("Ayodhya Dham ST", 26.7922, 82.1998),
+            ("Prayagraj Civil Lines ST", 25.4484, 81.8344),
+            ("Varanasi Cantt ISBT", 25.3274, 82.9866),
+        ],
+        (165, 185, 155),
+        headway_minutes=45,
+        route_name="UPSRTC AC Shatabdi (Lucknow ↔ Ayodhya ↔ Prayagraj ↔ Varanasi)",
+    )
+    add_bidirectional_line(
+        "HRTC",
+        "HRTC-MANALI",
+        [
+            ("Delhi Kashmiri Gate ISBT", 28.6675, 77.2282),
+            ("Chandigarh ISBT 43", 30.7155, 76.7436),
+            ("Mandi ISBT", 31.7088, 76.9320),
+            ("Kullu Bus Stand", 31.9579, 77.1095),
+            ("Manali ISBT", 32.2396, 77.1887),
+        ],
+        (275, 225, 120, 85),
+        headway_minutes=60,
+        route_name="HRTC Himsuta Volvo AC (Delhi ↔ Chandigarh ↔ Kullu ↔ Manali)",
+    )
+    add_bidirectional_line(
+        "KSRTC",
+        "KSRTC-MYS",
+        [
+            ("Bengaluru Majestic ST", 12.9767, 77.5713),
+            ("Bengaluru Satellite ST", 12.9535, 77.5439),
+            ("Mandya Bus Stand", 12.5218, 76.8951),
+            ("Mysuru Suburb Bus Stand", 12.3106, 76.6524),
+        ],
+        (20, 105, 60),
+        headway_minutes=15,
+        route_name="KSRTC Airavat / Flybus (Bengaluru ↔ Mandya ↔ Mysuru)",
+    )
+    add_bidirectional_line(
+        "KSRTC",
+        "KSRTC-TVM",
+        [
+            ("Kochi Vyttila Hub", 9.9672, 76.3183),
+            ("Alappuzha KSRTC ST", 9.4981, 76.3388),
+            ("Kollam KSRTC ST", 8.8932, 76.6141),
+            ("Thiruvananthapuram Thampanoor ST", 8.4875, 76.9525),
+        ],
+        (95, 125, 115),
+        headway_minutes=30,
+        route_name="KSRTC Swift Garuda AC (Kochi ↔ Alappuzha ↔ Trivandrum)",
+    )
+    add_bidirectional_line(
+        "APSRTC",
+        "APSRTC-VIZAG",
+        [
+            ("Hyderabad MGBS Bus Stand", 17.3782, 78.4810),
+            ("Suryapet Bus Stand", 17.1394, 79.6239),
+            ("Vijayawada PNBS Bus Stand", 16.5105, 80.6177),
+            ("Rajahmundry RTC ST", 17.0005, 81.8040),
+            ("Visakhapatnam Dwaraka ST", 17.7289, 83.3069),
+        ],
+        (165, 165, 195, 225),
+        headway_minutes=45,
+        route_name="APSRTC Amaravati Volvo AC (Hyderabad ↔ Vijayawada ↔ Vizag)",
+    )
+    add_bidirectional_line(
+        "APSRTC",
+        "APSRTC-TPTY",
+        [
+            ("Chennai CMBT ST", 13.0694, 80.2054),
+            ("Tirupati Central ST", 13.6288, 79.4192),
+            ("Nellore APSRTC ST", 14.4426, 79.9865),
+            ("Vijayawada PNBS Bus Stand", 16.5105, 80.6177),
+        ],
+        (195, 155, 295),
+        headway_minutes=30,
+        route_name="APSRTC Garuda Express (Chennai ↔ Tirupati ↔ Vijayawada)",
+    )
+    add_bidirectional_line(
+        "TNSTC",
+        "TNSTC-CBE",
+        [
+            ("Chennai CMBT ST", 13.0694, 80.2054),
+            ("Vellore New ST", 12.9317, 79.1380),
+            ("Salem New Bus Stand", 11.6744, 78.1419),
+            ("Erode Central ST", 11.3410, 77.7172),
+            ("Coimbatore Gandhipuram CBS", 11.0168, 76.9674),
+        ],
+        (170, 210, 85, 115),
+        headway_minutes=40,
+        route_name="TNSTC / SETC AC (Chennai ↔ Vellore ↔ Salem ↔ Coimbatore)",
+    )
+    add_bidirectional_line(
+        "OSRTC",
+        "OSRTC-PURI",
+        [
+            ("Esplanade Bus Stand", 22.5646, 88.3522),
+            ("Balasore ST", 21.4942, 86.9317),
+            ("Cuttack Badambadi ST", 20.4602, 85.8878),
+            ("Bhubaneswar Baramunda ISBT", 20.2753, 85.7995),
+            ("Puri Bus Stand", 19.8135, 85.8312),
+        ],
+        (240, 195, 45, 75),
+        headway_minutes=60,
+        route_name="OSRTC Volvo / Royal Cruiser (Kolkata ↔ Cuttack ↔ Bhubaneswar ↔ Puri)",
+    )
+    add_bidirectional_line(
+        "BSRTC",
+        "BSRTC-RNC",
+        [
+            ("Patna Mithapur ISBT", 25.5882, 85.1342),
+            ("Gaya Bus Stand", 24.7914, 85.0002),
+            ("Hazaribagh ST", 23.9925, 85.3637),
+            ("Ranchi Khadgara ST", 23.3646, 85.3441),
+        ],
+        (135, 165, 120),
+        headway_minutes=45,
+        route_name="BSRTC Pink / Express AC (Patna ↔ Gaya ↔ Hazaribagh ↔ Ranchi)",
+    )
+    add_bidirectional_line(
+        "WBTC",
+        "WBTC-SGUJ",
+        [
+            ("Esplanade Bus Stand", 22.5646, 88.3522),
+            ("Malda NBSTC ST", 25.0096, 88.1411),
+            ("Siliguri Tenzing Norgay ST", 26.7156, 88.4265),
+        ],
+        (375, 295),
+        headway_minutes=60,
+        route_name="WBTC–NBSTC Rocket Volvo (Kolkata ↔ Malda ↔ Siliguri)",
+    )
+    add_bidirectional_line(
+        "ASTC",
+        "ASTC-NE",
+        [
+            ("Guwahati Paltan Bazar ASTC", 26.1818, 91.7510),
+            ("Shillong Police Bazar ST", 25.5788, 91.8933),
+            ("Silchar ISBT", 24.8333, 92.7789),
+        ],
+        (180, 290),
+        headway_minutes=60,
+        route_name="ASTC Volvo Express (Guwahati ↔ Shillong ↔ Silchar)",
+    )
+    add_bidirectional_line(
+        "JKSRTC",
+        "JKSRTC-LEH",
+        [
+            ("Jammu General Bus Stand", 32.7357, 74.8691),
+            ("Srinagar Lal Chowk ST", 34.0725, 74.8075),
+            ("Kargil Bus Stand", 34.5539, 76.1349),
+            ("Leh Main Bus Stand", 34.1526, 77.5771),
+        ],
+        (420, 315, 295),
+        headway_minutes=90,
+        route_name="JKSRTC Highway Deluxe (Jammu ↔ Srinagar ↔ Kargil ↔ Leh)",
+    )

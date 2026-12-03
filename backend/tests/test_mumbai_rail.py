@@ -1,0 +1,612 @@
+from datetime import datetime, timedelta, timezone
+
+from app.repositories.transit_repository import TransitRepository, build_mumbai_seed_store
+from app.schemas.common import Coordinate, NamedCoordinate
+from app.schemas.transit import JourneyPlanRequest
+from app.services.arrival_engine import ArrivalEngine
+from app.services.mumbai_rail_service import inject_mumbai_rail_and_metro_network
+from app.services.route_engine import RouteEngine
+
+
+def test_mumbai_rail_and_metro_direct_and_interchange_routes() -> None:
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)  # 10:00 AM IST
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+
+    # 1. Direct Western Railway Local Train: Andheri -> Dadar West
+    wr_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8464),
+            destination=NamedCoordinate(lat=19.0180, lng=72.8432, name="Dadar West"),
+            operator_codes=["WR"],
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(wr_plan.one_way_options) >= 1
+    top_wr = wr_plan.one_way_options[0]
+    assert top_wr.traffic_level == "clear"
+    assert top_wr.total_estimated_fare_inr == 0
+    bus_leg = next(leg for leg in top_wr.legs if leg.type == "bus")
+    assert bus_leg.operator_code == "WR"
+    assert bus_leg.route_number in ("WR-FAST", "WR-SLOW")
+
+    # 2. Direct Mumbai Metro Line 1: Andheri -> Ghatkopar
+    metro_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8468),
+            destination=NamedCoordinate(lat=19.0866, lng=72.9081, name="Ghatkopar"),
+            operator_codes=["METRO"],
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(metro_plan.one_way_options) >= 1
+    metro_leg = next(leg for leg in metro_plan.one_way_options[0].legs if leg.type == "bus")
+    assert metro_leg.operator_code == "METRO"
+    assert metro_leg.route_number == "M1"
+
+    # 3. Metro Line 3 (Aqua): BKC -> CSMT & Monorail MONO-1: Chembur -> Dadar East
+    m3_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.0653, lng=72.8669),
+            destination=NamedCoordinate(lat=18.9401, lng=72.8350, name="CSMT Metro"),
+            travel_mode="metro",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(m3_plan.one_way_options) >= 1
+    assert any(
+        leg.route_number == "M3"
+        for opt in m3_plan.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+
+    mono_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.0623, lng=72.9001),
+            destination=NamedCoordinate(lat=19.0168, lng=72.8473, name="Dadar East Mono"),
+            travel_mode="mono",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(mono_plan.one_way_options) >= 1
+    assert any(
+        leg.operator_code == "MONO" and leg.route_number == "MONO-1"
+        for opt in mono_plan.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+
+    # 4. Multimodal Master Transfer: Western Railway (Andheri) -> Metro / Central Railway to Thane
+    multi_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8464),
+            destination=NamedCoordinate(lat=19.1860, lng=72.9758, name="Thane Station"),
+            max_transfers=1,
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(multi_plan.master_options) >= 1
+
+
+def test_nearby_stops_mode_filters_find_nearest_local_metro_mono() -> None:
+    from app.services.location_service import LocationService
+
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    loc = LocationService(repo)
+
+    # Dadar TT is near CR/WR local, M3 metro, and Dadar East monorail
+    res_local = loc.get_nearby_stops(19.0185, 72.8479, radius_m=1500, limit=5, mode="local")
+    assert res_local.stops
+    assert all(s.operator_code in ("WR", "CR", "HR", "TH", "RAIL") for s in res_local.stops)
+
+    res_metro = loc.get_nearby_stops(19.0185, 72.8479, radius_m=1500, limit=5, mode="metro")
+    assert res_metro.stops
+    assert all(s.operator_code == "METRO" for s in res_metro.stops)
+
+    res_mono = loc.get_nearby_stops(19.0185, 72.8479, radius_m=1500, limit=5, mode="mono")
+    assert res_mono.stops
+    assert all(s.operator_code == "MONO" for s in res_mono.stops)
+
+    res_all = loc.get_nearby_stops(19.0185, 72.8479, radius_m=1200, limit=8, mode="all")
+    ops = {s.operator_code for s in res_all.stops}
+    assert "MONO" in ops or "METRO" in ops
+    assert "WR" in ops or "CR" in ops
+
+
+def test_interstate_express_train_bus_and_past_upcoming_arrivals() -> None:
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)  # 10:00 AM IST
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+
+    # Interstate Express Train: Mumbai Dadar -> Pune
+    exp_train = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.0178, lng=72.8436),
+            destination=NamedCoordinate(lat=18.5289, lng=73.8745, name="Pune Jn"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(exp_train.one_way_options) >= 1
+    leg_t = next(l for l in exp_train.one_way_options[0].legs if l.type == "bus")
+    assert leg_t.operator_code == "IR"
+
+    # Interstate Express Bus: Dadar -> Nashik
+    exp_bus = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.0168, lng=72.8473),
+            destination=NamedCoordinate(lat=19.9975, lng=73.7898, name="Nashik CBS"),
+            travel_mode="express_bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(exp_bus.one_way_options) >= 1
+    leg_b = next(l for l in exp_bus.one_way_options[0].legs if l.type == "bus")
+    assert leg_b.operator_code == "MSRTC"
+
+    # Past + Upcoming arrivals at WR Dadar station
+    wr_dadar = next(
+        s for s in store.stops.values()
+        if s.operator_code == "WR" and "Dadar" in s.name
+    )
+    board = arrival.get_stop_arrivals(wr_dadar.id, window_min=120, now_utc=fixed_now)
+    assert len(board.arrivals) >= 6
+    assert len(board.past_arrivals) >= 4
+    assert board.arrivals == sorted(board.arrivals, key=lambda a: a.eta_minutes)
+    assert board.arrivals[0].eta_minutes >= 0 and board.arrivals[0].arrival_time_ist
+    assert board.past_arrivals[0].eta_minutes < 0 and board.past_arrivals[0].status == "past"
+
+
+def test_pan_india_rail_metro_and_findit_rebrand() -> None:
+    from app.core.config import settings
+
+    assert settings.app_name == "Findit"
+
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+
+    # 1. Delhi Metro Yellow Line: Rajiv Chowk -> Hauz Khas
+    dmrc = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=28.6328, lng=77.2197),
+            destination=NamedCoordinate(lat=28.5433, lng=77.2066, name="Hauz Khas Metro"),
+            travel_mode="metro",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(dmrc.one_way_options) >= 1
+    assert any(
+        leg.route_number == "DMRC-YELLOW"
+        for opt in dmrc.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+
+    # 2. Pan-India Express Rail: New Delhi -> Jaipur Jn
+    ir_north = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=28.6429, lng=77.2191),
+            destination=NamedCoordinate(lat=26.9196, lng=75.7878, name="Jaipur Jn"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(ir_north.one_way_options) >= 1
+    leg_ir = next(l for l in ir_north.one_way_options[0].legs if l.type == "bus")
+    assert leg_ir.operator_code == "IR"
+
+    # 3. Mode-aware Pan-India Fallback outside seeded stations (Silchar -> Imphal with express_train & all)
+    fb_train = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=24.8333, lng=92.7789),
+            destination=NamedCoordinate(lat=24.8170, lng=93.9368, name="Imphal"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(fb_train.one_way_options) >= 1
+    fb_leg = next(l for l in fb_train.one_way_options[0].legs if l.type == "bus")
+    assert fb_leg.operator_code == "IR"
+
+    fb_all = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=24.8333, lng=92.7789),
+            destination=NamedCoordinate(lat=24.8170, lng=93.9368, name="Imphal"),
+            travel_mode="all",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(fb_all.one_way_options) >= 1 and len(fb_all.master_options) >= 1
+    all_ops = {
+        leg.operator_code
+        for opt in fb_all.options
+        for leg in opt.legs
+        if leg.type == "bus"
+    }
+    assert "IR" in all_ops and "STATE BUS" in all_ops
+
+
+def test_accurate_indian_fares_and_extended_pan_india_network() -> None:
+    from app.services.fare_service import estimate_bus_fare_inr
+
+    # BEST Non-AC & AC slabs
+    assert estimate_bus_fare_inr("BEST", "203", 4.0)[0] == 5
+    assert estimate_bus_fare_inr("BEST", "A-180", 8.5)[0] == 13
+
+    # Trains, Local & Metro do NOT show ticket prices (returns 0)
+    assert estimate_bus_fare_inr("WR", "WR-FAST", 14.0)[0] == 0
+    assert estimate_bus_fare_inr("IR", "12951-RAJ", 190.0)[0] == 0
+    assert estimate_bus_fare_inr("METRO", "M3", 25.0)[0] == 0
+
+    # DTC, BMTC, MSRTC Shivneri AC vs Non-AC Express bus slabs
+    assert estimate_bus_fare_inr("DTC", "AC-764", 8.0)[0] == 15
+    assert estimate_bus_fare_inr("BMTC", "KIA-7A", 12.0)[0] == 40
+    shiv_fare, _ = estimate_bus_fare_inr("MSRTC", "SHIVNERI-EXP", 150.0)
+    st_fare, _ = estimate_bus_fare_inr("MSRTC", "EXPRESS", 150.0)
+    assert shiv_fare > st_fare and 380 <= shiv_fare <= 480 and 180 <= st_fare <= 240
+
+    # Extended Pan-India IR trunks (Chandigarh -> New Delhi, Lucknow -> Patna)
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    planner = RouteEngine(repo, ArrivalEngine(repo))
+
+    lko_pat = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=26.8317, lng=80.9191),
+            destination=NamedCoordinate(lat=25.6039, lng=85.1376, name="Patna Jn"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(lko_pat.one_way_options) >= 1
+    assert any(
+        leg.route_number == "12004-SWARNA"
+        for opt in lko_pat.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+
+
+def test_mumbai_to_delhi_midnight_past_upcoming_and_mode_filtered_search() -> None:
+    from app.services.location_service import LocationService
+
+    # 00:52 AM IST (late night midnight rollover test!)
+    midnight_ist = datetime(2026, 11, 30, 19, 22, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=midnight_ist)
+    inject_mumbai_rail_and_metro_network(store, now_utc=midnight_ist)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+    loc = LocationService(repo)
+
+    # 1. Mumbai Central -> New Delhi Express Trains at 00:52 AM IST
+    m_to_del = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=18.9707, lng=72.8195),
+            destination=NamedCoordinate(lat=28.6429, lng=77.2191, name="New Delhi"),
+            travel_mode="express_train",
+        ),
+        now_utc=midnight_ist,
+    )
+    assert len(m_to_del.one_way_options) >= 3
+    assert len(m_to_del.past_options) >= 2
+    assert m_to_del.past_options[0].is_past is True
+    assert any(
+        (opt.route_title or "").startswith("12951") and opt.departure_time_ist and opt.arrival_time_ist
+        for opt in m_to_del.one_way_options
+    )
+    # Check duration does NOT include overnight sleep wait, and non-daily 22221 CSMT->Delhi also works
+    top_raj = next(o for o in m_to_del.one_way_options if "12951" in (o.route_title or ""))
+    assert 850 <= top_raj.total_duration_min <= 1100
+
+    csmt_to_del = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=18.9398, lng=72.8355),
+            destination=NamedCoordinate(lat=28.6429, lng=77.2191, name="New Delhi"),
+            travel_mode="express_train",
+        ),
+        now_utc=midnight_ist,
+    )
+    assert any(opt.runs_daily is False and "22221" in (opt.route_title or "") for opt in csmt_to_del.one_way_options)
+
+    # 2. Search bar filtering strictly separates Bus stops vs Railway stations
+    bus_search = loc.search_locations(query="Dadar", mode="bus", limit=10)
+    assert bus_search.results
+    assert all("Railway" not in r.subtitle and "Metro" not in r.subtitle for r in bus_search.results)
+
+    train_search = loc.search_locations(query="Rajdhani", mode="train", limit=10)
+    assert train_search.results
+    assert any("12951" in r.subtitle for r in train_search.results)
+    assert all("Bus Stop" not in r.subtitle and "Bus Stand" not in r.subtitle for r in train_search.results)
+
+
+def test_rail_directory_search_all_trains_and_stations() -> None:
+    from app.services.route_schedule_service import RouteScheduleService
+
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    sched_svc = RouteScheduleService(repo)
+
+    vb = sched_svc.search_rail_directory(query="Vande Bharat", now_utc=fixed_now)
+    assert len(vb.routes) >= 2
+    assert any("20901" in r.route_number for r in vb.routes)
+
+    all_trains = sched_svc.search_rail_directory(query="", mode="train", limit=160, now_utc=fixed_now)
+    assert len(all_trains.routes) >= 80
+    assert len(all_trains.stations) >= 50
+    assert any(r.next_departure_ist for r in all_trains.routes)
+    assert any("20607" in r.route_number or "22436" in r.route_number for r in all_trains.routes)
+
+
+def test_andheri_to_delhi_matches_real_mumbai_express_trains_via_15km_hub() -> None:
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    planner = RouteEngine(repo, ArrivalEngine(repo))
+
+    plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8482),
+            destination=NamedCoordinate(lat=28.6429, lng=77.2191, name="New Delhi"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    titles = " | ".join(opt.route_title or "" for opt in plan.one_way_options)
+    assert "12951" in titles and "12953" in titles and "22221" in titles and "12137" in titles
+
+
+def test_real_time_live_positions_and_pan_india_buses() -> None:
+    fixed_now = datetime(2026, 11, 28, 11, 45, 0, tzinfo=timezone.utc)  # 17:15 IST (peak active time)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+
+    # 1. Live position tracking for an active Mumbai Rajdhani (12951-RAJ departs 17:00 = 1020 min)
+    raj_route = next(r for r in store.routes.values() if r.route_number == "12951-RAJ" and "New Delhi" in r.direction_name)
+    live_list = arrival.compute_live_route_positions(raj_route, now_utc=fixed_now)
+    assert live_list
+    v = live_list[0]
+    assert v.current_stop_name and v.next_stop_name
+    assert v.reached_at_ist and v.next_arrival_ist
+    assert v.speed_kmh > 0 and 1 <= v.progress_percent <= 99
+
+    # 2. All-India City & Express Buses return accurate bus pricing (DTC Delhi, RSRTC Delhi->Jaipur)
+    dtc_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=28.6429, lng=77.2191),
+            destination=NamedCoordinate(lat=28.5433, lng=77.2066, name="Hauz Khas"),
+            travel_mode="city_bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(dtc_plan.one_way_options) >= 1
+    assert dtc_plan.one_way_options[0].total_estimated_fare_inr in (15, 25)
+
+    # 3. Upcoming buses in line (Missed Bus 1 scenario: next_departures_ist + follow-up cards)
+    andheri_seepz = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8482),
+            destination=NamedCoordinate(lat=19.1268, lng=72.8772, name="SEEPZ Gate"),
+            travel_mode="bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(andheri_seepz.one_way_options) >= 1
+    assert len(andheri_seepz.upcoming_options) >= 3
+    assert any(len(opt.next_departures_ist) >= 2 for opt in andheri_seepz.one_way_options)
+    assert any("-next-" in opt.option_id for opt in andheri_seepz.upcoming_options)
+
+
+def test_gtfs_rt_protobuf_parser_and_live_feed_sync_status() -> None:
+    import struct
+    from app.integrations.delhi_otd.adapter import parse_gtfs_rt_protobuf
+    from app.services.live_feed_sync_service import LiveFeedSyncService
+
+    def _varint(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            if n:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                return bytes(out)
+
+    def _bytes_field(num: int, data: bytes) -> bytes:
+        return _varint((num << 3) | 2) + _varint(len(data)) + data
+
+    # Build a valid minimal GTFS-RT FeedMessage protobuf (route "AC-764", vehicle "DL-1PC-8821", 28.63, 77.21)
+    trip_msg = _bytes_field(1, b"T1") + _bytes_field(5, b"AC-764")
+    pos_msg = (
+        _varint((1 << 3) | 5) + struct.pack("<f", 28.6315)
+        + _varint((2 << 3) | 5) + struct.pack("<f", 77.2167)
+        + _varint((5 << 3) | 5) + struct.pack("<f", 8.0)  # 8 m/s = 28.8 km/h
+    )
+    desc_msg = _bytes_field(1, b"VEH-1") + _bytes_field(2, b"DL-1PC-8821")
+    veh_msg = _bytes_field(1, trip_msg) + _bytes_field(2, pos_msg) + _bytes_field(8, desc_msg)
+    ent_msg = _bytes_field(1, b"ENT-1") + _bytes_field(4, veh_msg)
+    feed_msg = _bytes_field(2, ent_msg)
+
+    pings = parse_gtfs_rt_protobuf(feed_msg)
+    assert len(pings) == 1
+    assert pings[0].external_route_id == "AC-764"
+    assert pings[0].vehicle_number == "DL-1PC-8821"
+    assert abs(pings[0].lat - 28.6315) < 0.01
+    assert pings[0].speed_kmh == 28.8
+
+    store = build_mumbai_seed_store()
+    repo = TransitRepository(store=store)
+    status = LiveFeedSyncService().get_feed_status(repo)
+    assert "indian_railways_live_api" in status["feeds"]
+    assert "delhi_otd_dtc_live_bus" in status["feeds"]
+    assert status["feeds"]["crowd_gps_telemetry"]["configured"] is True
+
+
+def test_pan_india_fallback_registers_live_schedule_and_tier2_corridors() -> None:
+    from app.services.route_schedule_service import RouteScheduleService
+
+    fixed_now = datetime(2026, 11, 28, 11, 45, 0, tzinfo=timezone.utc)  # 17:15 IST
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+    schedules = RouteScheduleService(repo)
+
+    # 1. Unseeded Pan-India city pair (Port Blair -> Diglipur) registers route_id, live positions & 24h schedule
+    fb = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=11.6234, lng=92.7265),
+            destination=NamedCoordinate(lat=13.2550, lng=92.9800, name="Diglipur"),
+            travel_mode="bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(fb.options) >= 1
+    assert len(fb.past_options) >= 1
+    bus_opt = fb.options[0]
+    assert len(bus_opt.next_departures_ist) >= 2
+    fb_leg = next(l for l in bus_opt.legs if l.type == "bus")
+    assert fb_leg.route_id in store.routes
+
+    live_vehicles = arrival.compute_live_route_positions(
+        store.routes[fb_leg.route_id], now_utc=fixed_now
+    )
+    assert len(live_vehicles) >= 1
+    assert live_vehicles[0].next_stop_name
+
+    sched = schedules.get_route_schedule(fb_leg.route_id, now_utc=fixed_now)
+    assert len(sched.stops) >= 2
+    assert len(sched.departures_24h) >= 4
+
+    # 2. Staged pre-departure status uses "Departs HH:MM" and progress_percent == 0 when next trip hasn't started yet
+    gap_now = datetime(2026, 11, 28, 7, 30, 0, tzinfo=timezone.utc)  # 13:00 IST (16115-PDY morning run finished 10:35, next at 18:05)
+    pdy_route = next(
+        r for r in store.routes.values()
+        if r.route_number == "16115-PDY" and "Puducherry" in r.direction_name
+    )
+    staged_list = arrival.compute_live_route_positions(pdy_route, now_utc=gap_now)
+    assert staged_list and staged_list[0].progress_percent == 0
+    assert staged_list[0].reached_at_ist.startswith("Departs ")
+
+    # 3. Tier-2 Pan-India Rail & Express Bus direct corridors (Jodhpur -> Bikaner, Trichy -> Madurai, Dehradun link)
+    rj_train = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=26.2838, lng=73.0226),
+            destination=NamedCoordinate(lat=28.0159, lng=73.3189, name="Bikaner Jn"),
+            travel_mode="express_train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert any(
+        leg.operator_code == "IR" and leg.route_number == "12465-JU"
+        for opt in rj_train.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+    assert rj_train.one_way_options[0].total_estimated_fare_inr == 0
+
+    tn_bus = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=10.7995, lng=78.6820),
+            destination=NamedCoordinate(lat=9.9465, lng=78.1558, name="Madurai ST"),
+            travel_mode="express_bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert any(
+        leg.operator_code == "STATE BUS" and leg.route_number == "STATE-TN-SOUTH"
+        for opt in tn_bus.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )
+    assert tn_bus.one_way_options[0].total_estimated_fare_inr > 0
+
+
+def test_pan_india_bus_directory_and_accurate_gps_segment_projection() -> None:
+    from app.services.route_schedule_service import RouteScheduleService
+
+    now_live = datetime.now(timezone.utc)
+    store = build_mumbai_seed_store(now_utc=now_live)
+    inject_mumbai_rail_and_metro_network(store, now_utc=now_live)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    schedules = RouteScheduleService(repo)
+
+    # 1. All-India Bus directory lists State Roadways & City Buses with accurate INR fares
+    all_buses = schedules.search_bus_directory(query="", mode="bus", limit=200, now_utc=now_live)
+    ops_loaded = {r.operator_code for r in all_buses.routes}
+    for expected_op in ("GSRTC", "RSRTC", "UPSRTC", "HRTC", "KSRTC", "APSRTC", "TNSTC", "WBTC", "ASTC", "JKSRTC", "AMTS"):
+        assert expected_op in ops_loaded
+    assert all(r.estimated_full_fare_inr > 0 for r in all_buses.routes)
+    assert len(all_buses.stations) >= 20
+
+    gsrtc_hits = schedules.search_bus_directory(query="Surat", mode="express_bus", limit=20, now_utc=now_live)
+    assert any(r.operator_code == "GSRTC" and r.route_number == "GSRTC-GJ-EXP" for r in gsrtc_hits.routes)
+
+    # 2. High-accuracy segment projection on live telemetry ping (midpoint along GSRTC segment 0 -> progress_percent > 0 & ETA dynamic)
+    gsrtc_route = next(
+        r for r in store.routes.values()
+        if r.route_number == "GSRTC-GJ-EXP" and "Borivali" in r.direction_name
+    )
+    s0 = store.stops[gsrtc_route.stop_ids[0]]
+    s1 = store.stops[gsrtc_route.stop_ids[1]]
+    mid_lat = (s0.lat + s1.lat) * 0.5
+    mid_lng = (s0.lng + s1.lng) * 0.5
+    rec = repo.upsert_live_vehicle_telemetry(
+        route_id=gsrtc_route.id,
+        lat=mid_lat,
+        lng=mid_lng,
+        speed_kmh=54.0,
+        vehicle_number="GJ-18-Z-9901",
+    )
+    assert rec is not None
+    assert rec.next_stop_id == s1.id
+
+    live_list = arrival.compute_live_route_positions(gsrtc_route, now_utc=rec.recorded_at)
+    assert live_list
+    gps_v = next(v for v in live_list if v.tracking_mode == "live_gps")
+    assert gps_v.vehicle_number == "GJ-18-Z-9901"
+    assert gps_v.current_stop_id == s0.id and gps_v.next_stop_id == s1.id
+    assert 5 <= gps_v.progress_percent <= 20
+    assert gps_v.eta_minutes >= 1
+
+    # 3. Stale crowd GPS ping (> live_gps_stale_seconds) is automatically excluded rather than serving frozen coordinates
+    future_now = rec.recorded_at + timedelta(seconds=600)
+    post_expiry = arrival.compute_live_route_positions(gsrtc_route, now_utc=future_now)
+    assert all(v.vehicle_number != "GJ-18-Z-9901" for v in post_expiry)
