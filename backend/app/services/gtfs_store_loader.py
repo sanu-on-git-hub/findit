@@ -73,14 +73,18 @@ def _parse_gtfs_time_minutes(value: str) -> Optional[int]:
         return None
 
 
-def _read_csv_from_zip(zf: zipfile.ZipFile, filename: str) -> list[dict[str, Any]]:
+def _iter_csv_from_zip(zf: zipfile.ZipFile, filename: str):
     names = {Path(n).name: n for n in zf.namelist()}
     target = names.get(filename)
     if not target:
-        return []
+        return
     with zf.open(target, "r") as raw:
         text_stream = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
-        return [dict(row) for row in csv.DictReader(text_stream)]
+        yield from csv.DictReader(text_stream)
+
+
+def _read_csv_from_zip(zf: zipfile.ZipFile, filename: str) -> list[dict[str, Any]]:
+    return [dict(row) for row in _iter_csv_from_zip(zf, filename)]
 
 
 def download_mumbai_gtfs(url: str, dest_path: Path, timeout_sec: float = 25.0) -> bool:
@@ -128,92 +132,94 @@ def load_gtfs_zip_into_store(
         raw_stops = _read_csv_from_zip(zf, "stops.txt")
         raw_routes = _read_csv_from_zip(zf, "routes.txt")
         raw_trips = _read_csv_from_zip(zf, "trips.txt")
-        raw_stop_times = _read_csv_from_zip(zf, "stop_times.txt")
         raw_calendar = _read_csv_from_zip(zf, "calendar.txt")
 
-    day_columns = [
-        ("monday", "Mon"),
-        ("tuesday", "Tue"),
-        ("wednesday", "Wed"),
-        ("thursday", "Thu"),
-        ("friday", "Fri"),
-        ("saturday", "Sat"),
-        ("sunday", "Sun"),
-    ]
-    service_days: dict[str, tuple[str, ...]] = {}
-    for row in raw_calendar:
-        sid = (row.get("service_id") or "").strip()
-        if not sid:
-            continue
-        days = tuple(lbl for col, lbl in day_columns if str(row.get(col, "")).strip() == "1")
-        if days:
-            service_days[sid] = days
-
-    agency_map: dict[str, tuple[str, str]] = {}
-    for row in agencies:
-        aid = (row.get("agency_id") or "BEST").strip()
-        aname = (row.get("agency_name") or aid).strip()
-        code, full_name = _normalize_operator_code(aid, aname)
-        agency_map[aid] = (code, full_name)
-    if not agency_map:
-        agency_map[""] = ("BEST", "Brihanmumbai Electric Supply and Transport")
-
-    # Index raw stops first
-    raw_stop_coords: dict[str, tuple[str, float, float]] = {}
-    for row in raw_stops:
-        sid = (row.get("stop_id") or "").strip()
-        name = " ".join((row.get("stop_name") or "").split())
-        if not sid or not name:
-            continue
-        try:
-            lat = float(row["stop_lat"])
-            lng = float(row["stop_lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if pan_india_bounds:
-            if not (6.0 <= lat <= 37.5 and 68.0 <= lng <= 98.0):
+        day_columns = [
+            ("monday", "Mon"),
+            ("tuesday", "Tue"),
+            ("wednesday", "Wed"),
+            ("thursday", "Thu"),
+            ("friday", "Fri"),
+            ("saturday", "Sat"),
+            ("sunday", "Sun"),
+        ]
+        service_days: dict[str, tuple[str, ...]] = {}
+        for row in raw_calendar:
+            sid = (row.get("service_id") or "").strip()
+            if not sid:
                 continue
-        elif not is_within_mmr(lat, lng):
-            continue
-        raw_stop_coords[sid] = (name, lat, lng)
+            days = tuple(lbl for col, lbl in day_columns if str(row.get(col, "")).strip() == "1")
+            if days:
+                service_days[sid] = days
 
-    # Filter routes (bus-only by default, or bus + rail/metro when include_rail=True)
-    bus_routes_raw: dict[str, dict[str, Any]] = {}
-    for row in raw_routes:
-        rtype = (row.get("route_type") or "").strip()
-        if not include_rail and rtype in NON_BUS_ROUTE_TYPES:
-            continue
-        rid = (row.get("route_id") or "").strip()
-        if rid:
-            bus_routes_raw[rid] = row
+        agency_map: dict[str, tuple[str, str]] = {}
+        for row in agencies:
+            aid = (row.get("agency_id") or "BEST").strip()
+            aname = (row.get("agency_name") or aid).strip()
+            code, full_name = _normalize_operator_code(aid, aname)
+            agency_map[aid] = (code, full_name)
+        if not agency_map:
+            agency_map[""] = ("BEST", "Brihanmumbai Electric Supply and Transport")
 
-    # Group trips by (route_id, direction_id)
-    trip_meta: dict[str, tuple[str, str, str, str]] = {}
-    route_dir_trips: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for row in raw_trips:
-        tid = (row.get("trip_id") or "").strip()
-        rid = (row.get("route_id") or "").strip()
-        if not tid or rid not in bus_routes_raw:
-            continue
-        direction = (row.get("direction_id") or "0").strip()
-        headsign = (row.get("trip_headsign") or "").strip()
-        service_id = (row.get("service_id") or "").strip()
-        trip_meta[tid] = (rid, direction, headsign, service_id)
-        route_dir_trips[(rid, direction)].append(tid)
+        # Index raw stops first
+        raw_stop_coords: dict[str, tuple[str, float, float]] = {}
+        for row in raw_stops:
+            sid = (row.get("stop_id") or "").strip()
+            name = " ".join((row.get("stop_name") or "").split())
+            if not sid or not name:
+                continue
+            try:
+                lat = float(row["stop_lat"])
+                lng = float(row["stop_lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if pan_india_bounds:
+                if not (6.0 <= lat <= 37.5 and 68.0 <= lng <= 98.0):
+                    continue
+            elif not is_within_mmr(lat, lng):
+                continue
+            raw_stop_coords[sid] = (name, lat, lng)
+        raw_stops.clear()
 
-    # Collect stop_times per trip
-    trip_stops_map: dict[str, list[tuple[int, str, Optional[int]]]] = defaultdict(list)
-    for row in raw_stop_times:
-        tid = (row.get("trip_id") or "").strip()
-        sid = (row.get("stop_id") or "").strip()
-        if tid not in trip_meta or sid not in raw_stop_coords:
-            continue
-        try:
-            seq = int(row.get("stop_sequence") or 0)
-        except ValueError:
-            continue
-        dep_min = _parse_gtfs_time_minutes(row.get("departure_time") or row.get("arrival_time") or "")
-        trip_stops_map[tid].append((seq, sid, dep_min))
+        # Filter routes (bus-only by default, or bus + rail/metro when include_rail=True)
+        bus_routes_raw: dict[str, dict[str, Any]] = {}
+        for row in raw_routes:
+            rtype = (row.get("route_type") or "").strip()
+            if not include_rail and rtype in NON_BUS_ROUTE_TYPES:
+                continue
+            rid = (row.get("route_id") or "").strip()
+            if rid:
+                bus_routes_raw[rid] = row
+        raw_routes.clear()
+
+        # Group trips by (route_id, direction_id)
+        trip_meta: dict[str, tuple[str, str, str, str]] = {}
+        route_dir_trips: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for row in raw_trips:
+            tid = (row.get("trip_id") or "").strip()
+            rid = (row.get("route_id") or "").strip()
+            if not tid or rid not in bus_routes_raw:
+                continue
+            direction = (row.get("direction_id") or "0").strip()
+            headsign = (row.get("trip_headsign") or "").strip()
+            service_id = (row.get("service_id") or "").strip()
+            trip_meta[tid] = (rid, direction, headsign, service_id)
+            route_dir_trips[(rid, direction)].append(tid)
+        raw_trips.clear()
+
+        # Stream stop_times row-by-row without buffering millions of CSV dicts in memory
+        trip_stops_map: dict[str, list[tuple[int, str, Optional[int]]]] = defaultdict(list)
+        for row in _iter_csv_from_zip(zf, "stop_times.txt"):
+            tid = (row.get("trip_id") or "").strip()
+            sid = (row.get("stop_id") or "").strip()
+            if tid not in trip_meta or sid not in raw_stop_coords:
+                continue
+            try:
+                seq = int(row.get("stop_sequence") or 0)
+            except ValueError:
+                continue
+            dep_min = _parse_gtfs_time_minutes(row.get("departure_time") or row.get("arrival_time") or "")
+            trip_stops_map[tid].append((seq, sid, dep_min))
 
     for tid in trip_stops_map:
         trip_stops_map[tid].sort(key=lambda item: item[0])

@@ -8,11 +8,11 @@ services:
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
-        value: "production"
+        value: "development"
       - key: TRACKER_USE_INMEMORY_DEMO
         value: "true"
       - key: AUTO_FETCH_MUMBAI_GTFS
-        value: "true"
+        value: "false"
       - key: ENABLE_INDIA_OSM_OVERPASS
         value: "true"
       - key: ENABLE_NOMINATIM_GEOCODING
