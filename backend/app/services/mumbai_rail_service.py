@@ -2802,3 +2802,134 @@ def inject_mumbai_rail_and_metro_network(
         headway_minutes=90,
         route_name="JKSRTC Highway Deluxe (Jammu ↔ Srinagar ↔ Kargil ↔ Leh)",
     )
+
+    # 20. Major Mumbai Suburban & Pan-India City Bus Hubs (BEST, TMT, PMPML, BMTC, DTC, TGSRTC, MTC)
+    for b_code, b_name in [
+        ("BEST", "BEST Undertaking (Brihanmumbai City Bus)"),
+        ("TMT", "Thane Municipal Transport (TMT)"),
+        ("PMPML", "Pune Mahanagar Parivahan Mahamandal Ltd (PMPML)"),
+        ("BMTC", "Bengaluru Metropolitan Transport Corporation (BMTC)"),
+        ("DTC", "Delhi Transport Corporation & Cluster Bus"),
+        ("TGSRTC", "Telangana State Road Transport City Bus (TGSRTC)"),
+        ("MTC", "Metropolitan Transport Corporation Chennai (MTC)"),
+    ]:
+        if b_code not in store.operators:
+            store.operators[b_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{b_code}"),
+                code=b_code,
+                name=b_name,
+                status="active",
+                live_gps_available=False,
+                last_feed_sync_at=now - timedelta(minutes=1),
+            )
+
+    # Mumbai Western Suburban Bus Arterial (Dahisar ↔ Borivali ↔ Kandivali ↔ Andheri ↔ Juhu ↔ Bandra ↔ Worli ↔ Dadar W)
+    add_bidirectional_line(
+        "BEST",
+        "BEST-W1",
+        [
+            ("Dahisar Check Naka Bus Stn", 19.2564, 72.8639),
+            ("Borivali E Bus Depot", 19.2292, 72.8588),
+            ("Kandivali W Bus Stn", 19.2054, 72.8456),
+            ("Goregaon Oshiwara Depot", 19.1528, 72.8384),
+            ("Lokhandwala Complex Bus Stn", 19.1436, 72.8266),
+            ("Juhu Tara Rd Bus Stop", 19.1045, 72.8264),
+            ("Santacruz W Bus Depot", 19.0825, 72.8371),
+            ("Bandra Reclamation Bus Stn", 19.0488, 72.8268),
+            ("Dadar W Kabutar Khana", 19.0199, 72.8414),
+            ("Worli Depot BEST", 19.0074, 72.8165),
+        ],
+        (10, 9, 14, 7, 13, 8, 12, 12, 9),
+        headway_minutes=12,
+        route_name="BEST AC-202 / 83 Ltd (Dahisar ↔ Bandra ↔ Worli)",
+    )
+    # Mumbai Eastern & Cross-Suburban Bus Arterial (Mulund ↔ Bhandup ↔ Vikhroli ↔ Saki Naka ↔ Marol ↔ Matunga ↔ Parel ↔ Wadala ↔ Chembur)
+    add_bidirectional_line(
+        "BEST",
+        "BEST-E1",
+        [
+            ("Mulund W Check Naka Bus Stn", 19.1797, 72.9482),
+            ("Bhandup Station W Bus Stn", 19.1435, 72.9371),
+            ("Vikhroli Bus Depot", 19.1112, 72.9278),
+            ("Saki Naka Bus Stop", 19.1041, 72.8878),
+            ("Marol Naka Bus Depot", 19.1194, 72.8825),
+            ("Chembur Naka Bus Stn", 19.0545, 72.8994),
+            ("Wadala Truck Terminal / Depot", 19.0185, 72.8681),
+            ("Parel ST Bus Depot", 19.0005, 72.8419),
+            ("Matunga Circle Bus Stop", 19.0273, 72.8529),
+            ("Dharavi Depot Bus Stn", 19.0419, 72.8551),
+        ],
+        (12, 11, 14, 7, 16, 13, 9, 10, 8),
+        headway_minutes=14,
+        route_name="BEST 302 / 398 Ltd (Mulund ↔ Vikhroli ↔ Saki Naka ↔ Parel)",
+    )
+    # Pune PMPML Core City & IT Corridors
+    add_bidirectional_line(
+        "PMPML",
+        "PMPML-P1",
+        [
+            ("Wakad Hinjewadi Ph1", 18.5913, 73.7389),
+            ("Kothrud Depot PMPML", 18.5074, 73.8077),
+            ("Swargate PMPML Bus Stn", 18.5018, 73.8636),
+            ("Hadapsar Gadital Bus Stn", 18.5089, 73.9260),
+        ],
+        (24, 16, 22),
+        headway_minutes=12,
+        route_name="PMPML BRTS Metro Feeder (Wakad ↔ Kothrud ↔ Swargate ↔ Hadapsar)",
+    )
+    # Bengaluru BMTC Vajra / City Hubs
+    add_bidirectional_line(
+        "BMTC",
+        "BMTC-B1",
+        [
+            ("Bengaluru Majestic ST", 12.9767, 77.5713),
+            ("Koramangala Water Tank BMTC", 12.9344, 77.6244),
+            ("HSR Layout BDA BMTC", 12.9121, 77.6446),
+            ("Electronic City Wipro BMTC", 12.8452, 77.6602),
+            ("Banashankari TTMC BMTC", 12.9255, 77.5468),
+        ],
+        (18, 12, 22, 26),
+        headway_minutes=12,
+        route_name="BMTC Vajra AC 356/500 (Majestic ↔ Koramangala ↔ HSR ↔ Electronic City)",
+    )
+    # Delhi DTC Neighborhood Hubs
+    add_bidirectional_line(
+        "DTC",
+        "DTC-D1",
+        [
+            ("Rohini Sector 18 DTC", 28.7383, 77.1417),
+            ("Karol Bagh Terminal DTC", 28.6519, 77.1905),
+            ("Lajpat Nagar DTC Bus Stn", 28.5677, 77.2433),
+            ("Saket J-Block DTC Bus Stn", 28.5245, 77.2066),
+        ],
+        (28, 22, 16),
+        headway_minutes=14,
+        route_name="DTC Electric AC Low-Floor (Rohini ↔ Karol Bagh ↔ Lajpat Nagar ↔ Saket)",
+    )
+    # Hyderabad TGSRTC City Bus Hubs
+    add_bidirectional_line(
+        "TGSRTC",
+        "TGSRTC-H1",
+        [
+            ("Kukatpally JNTU Bus Stn", 17.4933, 78.3914),
+            ("Madhapur Hi-Tech Bus Stn", 17.4486, 78.3908),
+            ("Banjara Hills Rd 1 Bus Stn", 17.4156, 78.4347),
+            ("Secunderabad Rathifile Bus Stn", 17.4344, 78.5013),
+        ],
+        (16, 18, 22),
+        headway_minutes=15,
+        route_name="TGSRTC Metro Express (Kukatpally ↔ Madhapur ↔ Banjara Hills ↔ Secunderabad)",
+    )
+    # Chennai MTC Neighborhood Hubs
+    add_bidirectional_line(
+        "MTC",
+        "MTC-C1",
+        [
+            ("Anna Nagar West MTC Depot", 13.0891, 80.2095),
+            ("T Nagar Panagal Park MTC", 13.0418, 80.2341),
+            ("Velachery Vijayanagar MTC", 12.9792, 80.2214),
+        ],
+        (22, 24),
+        headway_minutes=15,
+        route_name="MTC AC Volvo (Anna Nagar ↔ T Nagar ↔ Velachery)",
+    )

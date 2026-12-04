@@ -104,11 +104,12 @@ async def ensure_india_osm_transit(
         f"("
         f'node["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
         f'node["amenity"="bus_station"](around:{query_radius},{lat},{lng});'
+        f'node["public_transport"~"platform|stop_position"](around:{query_radius},{lat},{lng});'
         f'node["railway"~"station|halt|monorail"](around:{rail_radius},{lat},{lng});'
         f'node["station"~"subway|monorail"](around:{rail_radius},{lat},{lng});'
         f'relation["route"~"bus|train|subway|light_rail|monorail"](around:{query_radius},{lat},{lng});'
         f");"
-        f"out body 160;"
+        f"out body 260;"
     )
     try:
         async with httpx.AsyncClient(
@@ -135,11 +136,15 @@ async def ensure_india_osm_transit(
             continue
         n_lat = float(el["lat"])
         n_lng = float(el["lon"])
-        if tags.get("station") == "subway":
+        if tags.get("station") == "subway" or tags.get("subway") == "yes":
             op_code, op_name = "METRO", "India Metro Rail"
-        elif tags.get("railway") == "monorail" or tags.get("station") == "monorail":
+        elif (
+            tags.get("railway") == "monorail"
+            or tags.get("station") == "monorail"
+            or tags.get("monorail") == "yes"
+        ):
             op_code, op_name = "MONO", "Monorail"
-        elif tags.get("railway") in {"station", "halt"}:
+        elif tags.get("railway") in {"station", "halt"} or tags.get("train") == "yes":
             op_code, op_name = "RAIL", "Indian Railways / Suburban Rail"
         elif tags.get("amenity") == "bus_station":
             city_op, _ = _infer_city_operator(n_lat, n_lng, str(tags.get("operator", "")))
@@ -234,32 +239,39 @@ async def ensure_india_osm_transit(
     for grp, grp_stops in unrouted_by_group.items():
         if len(grp_stops) < 2:
             continue
-        ordered = sorted(grp_stops, key=lambda s: (s.lat, s.lng))[:8]
-        s_ids = tuple(s.id for s in ordered)
-        op_code = ordered[0].operator_code
-        speed_kmh = 44.0 if grp == "RAIL" else (36.0 if grp == "METRO" else 20.0)
-        fwd_segs = tuple(
-            max(2, min(45, round((haversine_distance_m(a.lat, a.lng, b.lat, b.lng) / 1000.0) / speed_kmh * 60.0)))
-            for a, b in zip(ordered, ordered[1:])
-        )
-        line_tag = "REG-RAIL" if grp == "RAIL" else ("CITY-METRO" if grp == "METRO" else "LOCAL-BUS")
-        headway = 20 if grp == "RAIL" else (8 if grp == "METRO" else 12)
-        for suffix, seq_ids, seq_segs, end_name in [
-            ("UP", s_ids, fwd_segs, ordered[-1].name),
-            ("DN", tuple(reversed(s_ids)), tuple(reversed(fwd_segs)), ordered[0].name),
-        ]:
-            syn_id = deterministic_uuid(f"osm-syn:{area_key}:{grp}:{suffix}")
-            repo.store.routes[syn_id] = RouteRecord(
-                id=syn_id,
-                operator_code=op_code,
-                external_id=f"syn:{area_key}:{grp}:{suffix}",
-                route_number=line_tag,
-                route_name=f"{op_code} {ordered[0].name} – {ordered[-1].name}",
-                direction_name=f"Towards {end_name}",
-                stop_ids=seq_ids,
-                segment_minutes=seq_segs,
-                headway_minutes=headway,
+        sorted_stops = sorted(grp_stops, key=lambda s: (s.lat, s.lng))
+        chunk_idx = 0
+        for start in range(0, len(sorted_stops), 7):
+            ordered = sorted_stops[max(0, start - 1) if start > 0 else 0 : start + 7]
+            if len(ordered) < 2:
+                continue
+            chunk_idx += 1
+            s_ids = tuple(s.id for s in ordered)
+            op_code = ordered[0].operator_code
+            speed_kmh = 44.0 if grp == "RAIL" else (36.0 if grp == "METRO" else 20.0)
+            fwd_segs = tuple(
+                max(2, min(45, round((haversine_distance_m(a.lat, a.lng, b.lat, b.lng) / 1000.0) / speed_kmh * 60.0)))
+                for a, b in zip(ordered, ordered[1:])
             )
+            base_tag = "REG-RAIL" if grp == "RAIL" else ("CITY-METRO" if grp == "METRO" else "LOCAL-BUS")
+            line_tag = base_tag if chunk_idx == 1 else f"{base_tag}-{chunk_idx}"
+            headway = 20 if grp == "RAIL" else (8 if grp == "METRO" else 12)
+            for suffix, seq_ids, seq_segs, end_name in [
+                ("UP", s_ids, fwd_segs, ordered[-1].name),
+                ("DN", tuple(reversed(s_ids)), tuple(reversed(fwd_segs)), ordered[0].name),
+            ]:
+                syn_id = deterministic_uuid(f"osm-syn:{area_key}:{grp}:{chunk_idx}:{suffix}")
+                repo.store.routes[syn_id] = RouteRecord(
+                    id=syn_id,
+                    operator_code=op_code,
+                    external_id=f"syn:{area_key}:{grp}:{chunk_idx}:{suffix}",
+                    route_number=line_tag,
+                    route_name=f"{op_code} {ordered[0].name} – {ordered[-1].name}",
+                    direction_name=f"Towards {end_name}",
+                    stop_ids=seq_ids,
+                    segment_minutes=seq_segs,
+                    headway_minutes=headway,
+                )
 
     if added_stops > 0:
         repo.store.rebuild_indexes()

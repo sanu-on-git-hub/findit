@@ -610,3 +610,157 @@ def test_pan_india_bus_directory_and_accurate_gps_segment_projection() -> None:
     future_now = rec.recorded_at + timedelta(seconds=600)
     post_expiry = arrival.compute_live_route_positions(gsrtc_route, now_utc=future_now)
     assert all(v.vehicle_number != "GJ-18-Z-9901" for v in post_expiry)
+
+
+def _drive_mock_coro(coro):
+    """Run coroutines whose awaits resolve synchronously without creating an OS socketpair loop."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as stop:
+        return stop.value
+
+
+def test_suburban_city_bus_hubs_and_osm_chunked_corridor(monkeypatch) -> None:
+    import uuid
+    from app.services import india_osm_service
+    from app.services.location_service import LocationService
+
+    now_live = datetime(2026, 11, 28, 6, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=now_live)
+    inject_mumbai_rail_and_metro_network(store, now_utc=now_live)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    loc = LocationService(repo)
+
+    # 1. Major suburban & metro neighborhood city bus hubs must resolve in Bus mode
+    for q in ("Kothrud", "Koramangala", "Vikhroli", "Rohini"):
+        res = loc.search_locations(query=q, mode="bus", limit=5)
+        assert res.results, f"Expected seeded bus hub for {q}"
+        assert any(r.place_id.startswith("stop:") and r.source == "transit_stop" for r in res.results)
+
+    # 2. Overpass > 8 unrouted bus stops (including public_transport=platform) must ALL get routed chunks
+    fake_elements = [
+        {
+            "type": "node",
+            "id": 990000 + i,
+            "lat": 18.500 + i * 0.004,
+            "lon": 73.800 + i * 0.003,
+            "tags": (
+                {"name": f"Platform Stop {i}", "public_transport": "platform"}
+                if i % 2 == 0
+                else {"name": f"Bus Bay {i}", "highway": "bus_stop"}
+            ),
+        }
+        for i in range(11)
+    ]
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"elements": fake_elements}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            return _FakeResp()
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    monkeypatch.setattr(india_osm_service.settings, "enable_india_osm_overpass", True)
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _FakeClient)
+
+    added = _drive_mock_coro(
+        india_osm_service.ensure_india_osm_transit(repo, lat=18.51, lng=73.81, radius_m=1500)
+    )
+    assert added == 11
+    for i in range(11):
+        matches = loc.search_locations(query=f"{'Platform Stop' if i % 2 == 0 else 'Bus Bay'} {i}", mode="bus", limit=3)
+        assert matches.results and matches.results[0].place_id.startswith("stop:")
+        stop_id = matches.results[0].place_id.removeprefix("stop:")
+        assert repo.list_routes_for_stop(stop_id), f"Stop {i} must belong to a chunked corridor"
+
+
+def test_bus_geocoding_fallback_hydrates_osm_stops(monkeypatch) -> None:
+    from app.schemas.transit import LocationSearchResult
+    from app.services import india_osm_service
+    from app.services.location_service import LocationService
+
+    now_live = datetime(2026, 11, 28, 6, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=now_live)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    loc = LocationService(repo)
+
+    async def fake_nominatim(query: str, limit: int = 5, mode: str = "all"):
+        if "bus stand" in query.lower():
+            return []
+        return [
+            LocationSearchResult(
+                place_id="osm:baner",
+                name="Baner Pashan",
+                subtitle="Baner, Pune · Maharashtra",
+                lat=18.5590,
+                lng=73.7868,
+                source="landmark",
+            )
+        ]
+
+    fake_overpass_stop = {
+        "elements": [
+            {
+                "type": "node",
+                "id": 880001,
+                "lat": 18.5592,
+                "lon": 73.7870,
+                "tags": {"name": "Baner Phata PMPML Bus Stop", "highway": "bus_stop"},
+            },
+            {
+                "type": "node",
+                "id": 880002,
+                "lat": 18.5620,
+                "lon": 73.7900,
+                "tags": {"name": "Balewadi High Street Bus Stop", "public_transport": "platform"},
+            },
+        ]
+    }
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return fake_overpass_stop
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            return _FakeResp()
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    monkeypatch.setattr(india_osm_service.settings, "enable_india_osm_overpass", True)
+    monkeypatch.setattr(india_osm_service.settings, "enable_nominatim_geocoding", True)
+    monkeypatch.setattr(loc, "_geocode_mumbai_nominatim", fake_nominatim)
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _FakeClient)
+
+    res = _drive_mock_coro(loc.search_locations_with_geocoding(query="Baner", mode="bus", limit=8))
+    names = [r.name for r in res.results]
+    assert "Baner Phata PMPML Bus Stop" in names
+    assert any(r.place_id.startswith("stop:") and r.source == "transit_stop" for r in res.results)

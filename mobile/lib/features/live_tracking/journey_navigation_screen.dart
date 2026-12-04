@@ -72,7 +72,13 @@ class _JourneyNavigationScreenState
   bool _alarmEnabled = true;
   bool _alarmOneStopBefore = false;
   String _alarmLanguage = 'en';
+  String _voicePreset = 'natural';
   bool _alarmFired = false;
+
+  String _activeVehicleWord(JourneyLeg? leg) {
+    if (leg == null) return 'Ride';
+    return TransitModes.vehicleWord(leg.operatorCode, leg.routeNumber);
+  }
 
   @override
   void initState() {
@@ -194,11 +200,27 @@ class _JourneyNavigationScreenState
 
   void _startGpsListener() {
     _gpsSub?.cancel();
+    // Seed immediately from cached/fresh fix so distance, speed & accuracy render right away.
+    unawaited(() async {
+      try {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && mounted) _onGpsPosition(last);
+      } catch (_) {}
+      try {
+        final fresh = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.bestForNavigation,
+            timeLimit: Duration(seconds: 5),
+          ),
+        );
+        if (mounted) _onGpsPosition(fresh);
+      } catch (_) {}
+    }());
     try {
       _gpsSub = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.best,
-          distanceFilter: 8,
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 5,
         ),
       ).listen(_onGpsPosition, onError: (_) {});
     } catch (_) {}
@@ -287,6 +309,9 @@ class _JourneyNavigationScreenState
     }
 
     if (currentLeg.isBus && !_simulatingRide) {
+      if (pos.accuracy > 350 && _lastOnRouteGpsTime != null) {
+        return;
+      }
       final matched = _snapCoordinatesToCorridor(
         pos.latitude,
         pos.longitude,
@@ -430,11 +455,20 @@ class _JourneyNavigationScreenState
     });
 
     final alightName = busLeg.alightStop?.name ?? widget.destName;
+    final vehicleWord = _activeVehicleWord(busLeg);
     if (_alarmEnabled && !_alarmFired) {
       if (_alarmOneStopBefore && _onBusStopIndex >= stops.length - 2) {
-        _triggerAlarm(stopName: alightName, isEarlyWarning: true);
+        _triggerAlarm(
+          stopName: alightName,
+          isEarlyWarning: true,
+          vehicleWord: vehicleWord,
+        );
       } else if (_onBusStopIndex >= stops.length - 1) {
-        _triggerAlarm(stopName: alightName, isEarlyWarning: false);
+        _triggerAlarm(
+          stopName: alightName,
+          isEarlyWarning: false,
+          vehicleWord: vehicleWord,
+        );
       }
     }
     return true;
@@ -465,11 +499,20 @@ class _JourneyNavigationScreenState
     _pushTelemetryPing(busLeg, stop.lat, stop.lng, speed);
 
     final alightName = busLeg.alightStop?.name ?? widget.destName;
+    final vehicleWord = _activeVehicleWord(busLeg);
     if (_alarmEnabled && !_alarmFired) {
       if (_alarmOneStopBefore && _onBusStopIndex == stops.length - 2) {
-        _triggerAlarm(stopName: alightName, isEarlyWarning: true);
+        _triggerAlarm(
+          stopName: alightName,
+          isEarlyWarning: true,
+          vehicleWord: vehicleWord,
+        );
       } else if (_onBusStopIndex == stops.length - 1) {
-        _triggerAlarm(stopName: alightName, isEarlyWarning: false);
+        _triggerAlarm(
+          stopName: alightName,
+          isEarlyWarning: false,
+          vehicleWord: vehicleWord,
+        );
       }
     }
   }
@@ -561,12 +604,17 @@ class _JourneyNavigationScreenState
   Future<void> _triggerAlarm({
     required String stopName,
     required bool isEarlyWarning,
+    String? vehicleWord,
   }) async {
     _alarmFired = true;
+    final resolvedVehicle =
+        vehicleWord ?? _activeVehicleWord(widget.option.legs[_activeLegIndex]);
     final spoken = await _alarmService.triggerAlarm(
       languageCode: _alarmLanguage,
       stopName: stopName,
       isEarlyWarning: isEarlyWarning,
+      vehicleWord: resolvedVehicle,
+      voicePreset: _voicePreset,
     );
     if (!mounted) return;
     showDialog<void>(
@@ -715,7 +763,9 @@ class _JourneyNavigationScreenState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              _boarded ? 'Live On-Bus Indicator' : 'Live Journey Companion',
+              _boarded
+                  ? 'Live On-${_activeVehicleWord(busLeg)} Indicator'
+                  : 'Live Journey Companion',
               style: const TextStyle(fontSize: 17),
             ),
             Text(
@@ -777,8 +827,12 @@ class _JourneyNavigationScreenState
                         ),
                         child: Text(
                           walkM <= 50
-                              ? 'AT BOARDING STOP'
-                              : 'WALKING TO BUS STOP',
+                              ? (busLeg?.isRail == true
+                                  ? 'AT BOARDING STATION'
+                                  : 'AT BOARDING STOP')
+                              : (busLeg?.isRail == true
+                                  ? 'WALKING TO STATION'
+                                  : 'WALKING TO BUS STOP'),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 11,
@@ -786,6 +840,25 @@ class _JourneyNavigationScreenState
                           ),
                         ),
                       ),
+                      if (_lastGpsPosition != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: _lastGpsPosition!.accuracy <= 60
+                                ? AppColors.liveGreen.withValues(alpha: 0.85)
+                                : Colors.black.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            'GPS ±${_lastGpsPosition!.accuracy.round()}m',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       if (busLeg != null)
                         TrackingBadge(
                             trackingSource:
@@ -810,8 +883,8 @@ class _JourneyNavigationScreenState
                   const SizedBox(height: 8),
                   Text(
                     walkM <= 50
-                        ? 'You are at the bus stop! ${busLeg?.operatorCode ?? ''} ${busLeg?.routeNumber ?? ''} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.'
-                        : 'Reach bus stop in ~$walkEtaMin min ($walkM m left). Bus arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.',
+                        ? 'You are at the ${busLeg?.isRail == true ? 'station' : 'bus stop'}! ${busLeg?.operatorCode ?? ''} ${busLeg?.routeNumber ?? ''} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.'
+                        : 'Reach ${busLeg?.isRail == true ? 'station' : 'bus stop'} in ~$walkEtaMin min ($walkM m left). ${_activeVehicleWord(busLeg)} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.92),
                       fontSize: 13.5,
@@ -924,7 +997,11 @@ class _JourneyNavigationScreenState
                       : AppColors.primarySoft,
                   child: Icon(
                     legs[i].isBus
-                        ? Icons.directions_bus_rounded
+                        ? (legs[i].isMetro
+                            ? Icons.subway_rounded
+                            : legs[i].isRail
+                                ? Icons.train_rounded
+                                : Icons.directions_bus_rounded)
                         : Icons.directions_walk_rounded,
                     color: i <= _activeLegIndex
                         ? Colors.white
@@ -941,7 +1018,9 @@ class _JourneyNavigationScreenState
                 ),
                 subtitle: Text(
                   legs[i].isBus
-                      ? '${legs[i].stopsCount} stops • ~${legs[i].rideDurationMin} min • Est. ₹${legs[i].estimatedFareInr}'
+                      ? (!legs[i].isRail && legs[i].estimatedFareInr > 0
+                          ? '${legs[i].stopsCount} stops • ~${legs[i].rideDurationMin} min • Est. ₹${legs[i].estimatedFareInr}'
+                          : '${legs[i].stopsCount} stops • ~${legs[i].rideDurationMin} min${legs[i].headsign != null ? ' • ${legs[i].headsign}' : ''}')
                       : '~${legs[i].durationMin} min walk',
                 ),
                 trailing: i < _activeLegIndex
@@ -1017,18 +1096,34 @@ class _JourneyNavigationScreenState
     final nextSegLeftM = hasNext
         ? _remainingRouteMeters(stops, _onBusStopIndex + 1).round()
         : 0;
+    final nextEtaMin = hasNext
+        ? _etaMinutesForStop(
+            stops,
+            _onBusStopIndex + 1,
+            speedKmh: _effectiveBusSpeedKmh,
+          )
+        : 0;
+    final progressPct = stops.length > 1
+        ? (((_onBusStopIndex + (_isMovingBetweenStops ? _segmentFraction : 0.0)) /
+                    (stops.length - 1)) *
+                100)
+            .clamp(0, 100)
+            .round()
+        : 100;
+    final vehicleLabel = _activeVehicleWord(busLeg);
+    final stopNoun = busLeg.isRail ? 'station' : 'stop';
 
     final statusPillText = stopsLeft == 0
         ? 'ARRIVED AT DESTINATION'
         : _isMovingBetweenStops
             ? 'MOVING · ${_effectiveBusSpeedKmh.round()} km/h'
-            : 'AT ${currentStop?.name.toUpperCase() ?? 'STOP'}';
+            : 'AT ${currentStop?.name.toUpperCase() ?? stopNoun.toUpperCase()}';
 
     final currentStatusLine = stopsLeft == 0
         ? 'Now at: ${destStop?.name ?? widget.destName}'
         : _isMovingBetweenStops
-            ? 'Between ${currentStop?.name ?? ''} & ${nextStop?.name ?? ''} ($nextSegLeftM m to next stop)'
-            : 'Current Stop: ${currentStop?.name ?? ''} • Next: ${nextStop?.name ?? ''}';
+            ? 'Between ${currentStop?.name ?? ''} & ${nextStop?.name ?? ''} ($nextSegLeftM m • ~$nextEtaMin min to next)'
+            : 'Current $stopNoun: ${currentStop?.name ?? ''} • Next: ${nextStop?.name ?? ''} (~$nextEtaMin min)';
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1078,6 +1173,25 @@ class _JourneyNavigationScreenState
                   ],
                 ),
               ),
+              if (_lastGpsPosition != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: _lastGpsPosition!.accuracy <= 60
+                        ? AppColors.liveGreen.withValues(alpha: 0.85)
+                        : Colors.black.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    'GPS ±${_lastGpsPosition!.accuracy.round()}m',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               TrafficBadge(
                 trafficLevel: _liveTrafficLevel,
                 customLabel: _liveTrafficLabel,
@@ -1102,8 +1216,8 @@ class _JourneyNavigationScreenState
           const SizedBox(height: 4),
           Text(
             stopsLeft == 0
-                ? 'Please alight here now.'
-                : '$currentStatusLine\n$stopsLeft stops left • ${(distToDestM / 1000).toStringAsFixed(1)} km remaining • Source: $_trackingSourceLabel',
+                ? 'Please get off the ${vehicleLabel.toLowerCase()} now.'
+                : '$currentStatusLine\n$stopsLeft ${stopNoun}s left • ${(distToDestM / 1000).toStringAsFixed(1)} km left • $progressPct% done • $_trackingSourceLabel',
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.92),
               fontSize: 12.8,
@@ -1125,7 +1239,7 @@ class _JourneyNavigationScreenState
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      'Device GPS is ${(_gpsOffRouteMeters! / 1000).toStringAsFixed(1)} km from this route. Auto-tracking starts when inside the bus, or use Simulate Live Ride / +1 Stop.',
+                      'Device GPS is ${(_gpsOffRouteMeters! / 1000).toStringAsFixed(1)} km from this route. Auto-tracking starts when inside the ${vehicleLabel.toLowerCase()}, or use Simulate Live Ride / +1 Stop.',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11.5,
@@ -1443,9 +1557,9 @@ class _JourneyNavigationScreenState
                                         )
                                       else if (isCurrent &&
                                           !_isMovingBetweenStops)
-                                        const Text(
-                                          'BUS IS AT THIS STOP NOW',
-                                          style: TextStyle(
+                                        Text(
+                                          '${_activeVehicleWord(busLeg).toUpperCase()} IS AT THIS ${busLeg.isRail ? 'STATION' : 'STOP'} NOW',
+                                          style: const TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w800,
                                             color: AppColors.liveGreen,
@@ -1580,6 +1694,7 @@ class _JourneyNavigationScreenState
   }
 
   Widget _buildAlarmCard(JourneyLeg busLeg) {
+    final vehicleLabel = _activeVehicleWord(busLeg);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(15),
@@ -1595,9 +1710,9 @@ class _JourneyNavigationScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Destination Arrival Alarm',
-                        style: TextStyle(
+                      Text(
+                        'Destination Arrival Alarm ($vehicleLabel)',
+                        style: const TextStyle(
                             fontSize: 15.5, fontWeight: FontWeight.w800),
                       ),
                       Text(
@@ -1632,13 +1747,36 @@ class _JourneyNavigationScreenState
                   }),
                 ),
                 ChoiceChip(
-                  label: const Text('1 stop before'),
+                  label: Text('1 ${busLeg.isRail ? 'station' : 'stop'} before'),
                   selected: _alarmOneStopBefore,
                   onSelected: (_) => setState(() {
                     _alarmOneStopBefore = true;
                     _alarmFired = false;
                   }),
                 ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('Style:',
+                    style:
+                        TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+                for (final preset in const [
+                  ('natural', 'Natural'),
+                  ('clear', 'Clear & Slow'),
+                  ('device', 'Device'),
+                  ('fast', 'Fast'),
+                ])
+                  ChoiceChip(
+                    label: Text(preset.$2, style: const TextStyle(fontSize: 11.5)),
+                    selected: _voicePreset == preset.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _voicePreset = preset.$1),
+                  ),
               ],
             ),
             const SizedBox(height: 10),
@@ -1665,6 +1803,7 @@ class _JourneyNavigationScreenState
                     _triggerAlarm(
                       stopName: busLeg.alightStop?.name ?? widget.destName,
                       isEarlyWarning: _alarmOneStopBefore,
+                      vehicleWord: vehicleLabel,
                     );
                   },
                   icon: const Icon(Icons.volume_up_rounded, size: 18),

@@ -111,7 +111,13 @@ class LocationService:
         res = self.get_nearby_stops(
             lat=lat, lng=lng, radius_m=radius_m, limit=limit, mode=mode
         )
-        if len(res.stops) < 6:
+        mode_norm = (mode or "all").lower()
+        bus_count = sum(
+            1
+            for s in res.stops
+            if transit_mode_for_operator(s.operator_code) in {"bus", "city_bus", "express_bus"}
+        )
+        if len(res.stops) < 6 or (mode_norm in {"all", "bus", "city_bus"} and bus_count < 3):
             added = await ensure_india_osm_transit(self.repo, lat=lat, lng=lng, radius_m=radius_m)
             if added > 0:
                 res = self.get_nearby_stops(
@@ -293,9 +299,10 @@ class LocationService:
             return local
 
         remote_query = cleaned
+        is_bus_mode = mode_norm in {"bus", "city_bus", "express_bus"}
         if mode_norm in {"train", "local", "express_train"} and "station" not in cleaned.lower():
             remote_query = f"{cleaned} railway station"
-        elif mode_norm in {"bus", "city_bus", "express_bus"} and "bus" not in cleaned.lower():
+        elif is_bus_mode and "bus" not in cleaned.lower():
             remote_query = f"{cleaned} bus stand"
 
         remote_results: list[LocationSearchResult] = []
@@ -303,10 +310,40 @@ class LocationService:
             remote_results = await self._geocode_google_places(
                 remote_query, limit=5, mode=mode_norm
             )
+            if is_bus_mode and len(remote_results) < 3 and remote_query != cleaned:
+                fallback_places = await self._geocode_google_places(
+                    cleaned, limit=5, mode=mode_norm
+                )
+                seen_r = {r.name.lower() for r in remote_results}
+                for item in fallback_places:
+                    if item.name.lower() not in seen_r:
+                        seen_r.add(item.name.lower())
+                        remote_results.append(item)
         if not remote_results:
             remote_results = await self._geocode_mumbai_nominatim(
                 remote_query, limit=5, mode=mode_norm
             )
+            if is_bus_mode and len(remote_results) < 3 and remote_query != cleaned:
+                fallback_nominatim = await self._geocode_mumbai_nominatim(
+                    cleaned, limit=5, mode=mode_norm
+                )
+                seen_r = {r.name.lower() for r in remote_results}
+                for item in fallback_nominatim:
+                    if item.name.lower() not in seen_r:
+                        seen_r.add(item.name.lower())
+                        remote_results.append(item)
+
+        # Hydrate local transit store with OSM Overpass bus/rail stops around newly geocoded places
+        osm_added = 0
+        for hit in remote_results[:2]:
+            osm_added += await ensure_india_osm_transit(
+                self.repo, lat=hit.lat, lng=hit.lng, radius_m=2400
+            )
+        if osm_added > 0:
+            local = self.search_locations(
+                query=query, lat=lat, lng=lng, user_id=user_id, limit=limit, mode=mode
+            )
+
         seen_names = {r.name.lower() for r in local.results}
         merged = list(local.results)
         for item in remote_results:

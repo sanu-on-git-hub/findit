@@ -125,9 +125,24 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   final TrackerApiClient _api;
   bool _startupAttempted = false;
   bool _manualSelected = false;
+  StreamSubscription<Position>? _refineSub;
+  Timer? _refineTimer;
 
   LocationController(this._ref, this._api)
       : super(const AsyncValue.data(MumbaiPresetLocation.andheriEast));
+
+  @override
+  void dispose() {
+    _stopRefinement();
+    super.dispose();
+  }
+
+  void _stopRefinement() {
+    _refineSub?.cancel();
+    _refineSub = null;
+    _refineTimer?.cancel();
+    _refineTimer = null;
+  }
 
   Future<void> detectOnStartup() async {
     if (_startupAttempted || _manualSelected) return;
@@ -141,7 +156,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         return await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 6),
+            timeLimit: Duration(seconds: 7),
           ),
         );
       } catch (e) {
@@ -158,8 +173,8 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     try {
       return await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.best,
-          timeLimit: Duration(seconds: 12),
+          accuracy: LocationAccuracy.bestForNavigation,
+          timeLimit: Duration(seconds: 10),
         ),
       );
     } catch (e) {
@@ -199,8 +214,126 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     return null;
   }
 
+  Future<void> _applyPosition(
+    Position pos, {
+    required bool resolveLabel,
+    bool emitPromptTick = false,
+  }) async {
+    if (!mounted || _manualSelected || !_isWithinIndia(pos.latitude, pos.longitude)) {
+      return;
+    }
+    final isApprox = pos.accuracy > 400;
+    final accText = _formatAccuracy(pos.accuracy);
+    final coordText =
+        '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
+    final warning = isApprox
+        ? 'Low-accuracy ${kIsWeb ? "browser Wi-Fi/IP" : "network"} fix ($accText at $coordText). Refining GPS or tap Pick Exact Area.'
+        : null;
+
+    final existing = state.valueOrNull;
+    final movedM = existing != null
+        ? Geolocator.distanceBetween(
+            existing.lat,
+            existing.lng,
+            pos.latitude,
+            pos.longitude,
+          )
+        : 9999.0;
+    final keepLabel = existing != null &&
+        movedM < 55 &&
+        !existing.label.startsWith('GPS (') &&
+        existing.isGps;
+
+    state = AsyncValue.data(
+      LatLngPoint(
+        lat: pos.latitude,
+        lng: pos.longitude,
+        label: keepLabel
+            ? existing.label
+            : 'GPS (${pos.latitude.toStringAsFixed(3)}, ${pos.longitude.toStringAsFixed(3)})',
+        accuracyM: pos.accuracy,
+        isApproximate: isApprox,
+        isGps: true,
+        statusMessage: warning,
+      ),
+    );
+
+    if (resolveLabel && !keepLabel) {
+      final readableName = await _resolveReadableLabel(
+        pos.latitude,
+        pos.longitude,
+      );
+      if (!mounted || _manualSelected) return;
+      if (readableName != null) {
+        final current = state.valueOrNull;
+        if (current != null &&
+            current.lat == pos.latitude &&
+            current.lng == pos.longitude) {
+          state = AsyncValue.data(
+            current.copyWith(label: readableName),
+          );
+        }
+      }
+    }
+    if (emitPromptTick) {
+      _ref.read(locationModePromptTickProvider.notifier).state++;
+    }
+  }
+
+  void _startPrecisionRefinement(Position initialPos) {
+    _stopRefinement();
+    if (initialPos.accuracy <= 35) return;
+
+    double bestAccuracy = initialPos.accuracy;
+    DateTime lastLabelAt = DateTime.now();
+
+    try {
+      _refineSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 4,
+        ),
+      ).listen(
+        (pos) async {
+          if (!mounted || _manualSelected) {
+            _stopRefinement();
+            return;
+          }
+          if (!_isWithinIndia(pos.latitude, pos.longitude)) return;
+
+          final significantlySharper = pos.accuracy + 5 < bestAccuracy;
+          final meaningfulMove = state.valueOrNull != null &&
+              Geolocator.distanceBetween(
+                    state.valueOrNull!.lat,
+                    state.valueOrNull!.lng,
+                    pos.latitude,
+                    pos.longitude,
+                  ) >=
+                  15;
+          if (!significantlySharper &&
+              !(meaningfulMove && pos.accuracy <= bestAccuracy * 1.25)) {
+            return;
+          }
+
+          bestAccuracy = pos.accuracy < bestAccuracy ? pos.accuracy : bestAccuracy;
+          final shouldResolve =
+              DateTime.now().difference(lastLabelAt).inSeconds >= 3;
+          if (shouldResolve) lastLabelAt = DateTime.now();
+
+          await _applyPosition(pos, resolveLabel: shouldResolve);
+          if (pos.accuracy <= 35) {
+            _stopRefinement();
+          }
+        },
+        onError: (_) => _stopRefinement(),
+      );
+      _refineTimer = Timer(const Duration(seconds: 12), _stopRefinement);
+    } catch (_) {}
+  }
+
   Future<void> detectCurrentLocation() async {
     _manualSelected = false;
+    _stopRefinement();
     final previous =
         state.valueOrNull ?? MumbaiPresetLocation.andheriEast;
     state = const AsyncValue.loading();
@@ -238,6 +371,18 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         return;
       }
 
+      if (!kIsWeb) {
+        try {
+          final cached = await Geolocator.getLastKnownPosition();
+          if (cached != null &&
+              _isWithinIndia(cached.latitude, cached.longitude) &&
+              DateTime.now().difference(cached.timestamp).inSeconds <= 180 &&
+              cached.accuracy <= 200) {
+            await _applyPosition(cached, resolveLabel: false);
+          }
+        } catch (_) {}
+      }
+
       final pos = await _acquireBestPosition();
       if (pos == null) {
         if (!mounted) return;
@@ -263,43 +408,8 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         return;
       }
 
-      final isApprox = pos.accuracy > 400;
-      final accText = _formatAccuracy(pos.accuracy);
-      final coordText =
-          '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
-      final warning = isApprox
-          ? 'Low-accuracy ${kIsWeb ? "browser Wi-Fi/IP" : "network"} fix ($accText at $coordText). ${kIsWeb ? "Laptops without GPS can drift by several km. " : ""}Tap Pick Exact Area if you are elsewhere.'
-          : null;
-
-      final provisional = LatLngPoint(
-        lat: pos.latitude,
-        lng: pos.longitude,
-        label:
-            'GPS (${pos.latitude.toStringAsFixed(3)}, ${pos.longitude.toStringAsFixed(3)})',
-        accuracyM: pos.accuracy,
-        isApproximate: isApprox,
-        isGps: true,
-        statusMessage: warning,
-      );
-      if (!mounted) return;
-      state = AsyncValue.data(provisional);
-
-      final readableName = await _resolveReadableLabel(
-        pos.latitude,
-        pos.longitude,
-      );
-      if (!mounted || _manualSelected) return;
-      if (readableName != null) {
-        final current = state.valueOrNull;
-        if (current != null &&
-            current.lat == pos.latitude &&
-            current.lng == pos.longitude) {
-          state = AsyncValue.data(
-            current.copyWith(label: readableName),
-          );
-        }
-      }
-      _ref.read(locationModePromptTickProvider.notifier).state++;
+      await _applyPosition(pos, resolveLabel: true, emitPromptTick: true);
+      _startPrecisionRefinement(pos);
     } on PermissionDeniedException {
       if (!mounted) return;
       state = AsyncValue.data(
@@ -341,6 +451,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
 
   void selectPreset(LatLngPoint point, {bool promptTravelMode = true}) {
     _manualSelected = true;
+    _stopRefinement();
     state = AsyncValue.data(
       point.copyWith(
         isGps: false,
