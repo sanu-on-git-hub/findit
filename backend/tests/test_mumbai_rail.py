@@ -857,6 +857,54 @@ def test_overpass_mirror_failover_unnamed_way_and_all_india_expansion(monkeypatc
     assert added == 2
     assert len(calls) >= 2 and "overpass-api.de" in calls[0]
 
-    # 3. Nearby radius auto-expands up to 5.5 km when stops sit ~3.4 km away
+    # 3. Nearby radius auto-expands up to 5.5 km / 15 km when stops sit further away
     nearby = loc.get_nearby_stops(lat=19.9050, lng=75.3433, radius_m=900, limit=5, mode="bus")
     assert nearby.stops and any("Bus Stand" in s.name or "MH-20" in s.name for s in nearby.stops)
+
+    # 4. If all Overpass mirrors fail, bounded Nominatim bus fallback populates stops cleanly
+    class _FailingOverpass:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            raise RuntimeError("Overpass overloaded")
+
+        async def get(self, *args, **kwargs):
+            return _FakeResp(
+                [
+                    {
+                        "osm_id": 551001,
+                        "lat": "20.7002",
+                        "lon": "77.0082",
+                        "name": "Akola City Bus Stop",
+                        "display_name": "Akola City Bus Stop, Akola, Maharashtra",
+                        "type": "bus_stop",
+                    },
+                    {
+                        "osm_id": 551002,
+                        "lat": "20.7035",
+                        "lon": "77.0110",
+                        "name": "Akola Central Bus Stand",
+                        "display_name": "Akola Central Bus Stand, Akola, Maharashtra",
+                        "type": "bus_station",
+                    },
+                ]
+            )
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    india_osm_service._FAILED_AREA_RETRY_AT.clear()
+    monkeypatch.setattr(india_osm_service.settings, "enable_nominatim_geocoding", True)
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _FailingOverpass)
+
+    akola_added = _drive_mock_coro(
+        india_osm_service.ensure_india_osm_transit(repo, lat=20.7002, lng=77.0082, radius_m=1500)
+    )
+    assert akola_added == 2
+    akola_nearby = loc.get_nearby_stops(lat=20.7002, lng=77.0082, radius_m=2000, limit=5, mode="bus")
+    assert any("Akola" in s.name for s in akola_nearby.stops)

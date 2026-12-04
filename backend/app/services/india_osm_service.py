@@ -106,6 +106,71 @@ def _infer_city_operator(lat: float, lng: float, raw_operator: str = "") -> tupl
     return "BUS", "India City & Regional Bus"
 
 
+async def _fetch_nominatim_bus_stops(lat: float, lng: float, radius_m: int) -> list[dict]:
+    """Fast fallback query for bus stops/stands via Nominatim bounded viewbox when Overpass is rate-limited."""
+    if not settings.enable_nominatim_geocoding:
+        return []
+    deg = max(0.025, min(0.08, radius_m / 111000.0))
+    viewbox = f"{lng - deg:.5f},{lat + deg:.5f},{lng + deg:.5f},{lat - deg:.5f}"
+    items: list[dict] = []
+    seen_ids: set[int] = set()
+    try:
+        async with httpx.AsyncClient(
+            timeout=3.5,
+            headers={"User-Agent": "Findit-India-Transit/0.2"},
+        ) as client:
+            for q in ("bus stop", "bus stand"):
+                try:
+                    resp = await client.get(
+                        settings.nominatim_url,
+                        params={
+                            "q": q,
+                            "format": "jsonv2",
+                            "countrycodes": "in",
+                            "viewbox": viewbox,
+                            "bounded": 1,
+                            "limit": 12,
+                        },
+                    )
+                    resp.raise_for_status()
+                    rows = resp.json()
+                except Exception:
+                    continue
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    try:
+                        pid = int(row.get("osm_id") or row.get("place_id") or 0)
+                        rlat = float(row["lat"])
+                        rlng = float(row["lon"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if not pid or pid in seen_ids:
+                        continue
+                    seen_ids.add(pid)
+                    display = str(row.get("display_name") or "").split(",")[0].strip()
+                    name = (row.get("name") or display or f"Bus Stop #{str(pid)[-4:]}").strip()
+                    is_station = "stand" in q or row.get("type") == "bus_station"
+                    items.append(
+                        {
+                            "type": "node",
+                            "id": pid,
+                            "lat": rlat,
+                            "lon": rlng,
+                            "tags": {
+                                "name": name,
+                                "amenity": "bus_station" if is_station else "",
+                                "highway": "" if is_station else "bus_stop",
+                            },
+                        }
+                    )
+                if len(items) >= 6:
+                    break
+    except Exception:
+        return items
+    return items
+
+
 async def ensure_india_osm_transit(
     repo: TransitRepository, lat: float, lng: float, radius_m: int = 1800
 ) -> int:
@@ -133,18 +198,17 @@ async def ensure_india_osm_transit(
         return 0
 
     query_radius = max(radius_m, 3000)
-    rail_radius = max(radius_m, 6500)
+    rail_radius = max(radius_m, 6000)
     overpass_ql = (
-        f"[out:json][timeout:10];"
+        f"[out:json][timeout:6];"
         f"("
-        f'nwr["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
-        f'nwr["amenity"="bus_station"](around:{query_radius},{lat},{lng});'
-        f'nwr["public_transport"~"platform|stop_position"](around:{query_radius},{lat},{lng});'
-        f'nwr["railway"~"station|halt|monorail"](around:{rail_radius},{lat},{lng});'
-        f'nwr["station"~"subway|monorail"](around:{rail_radius},{lat},{lng});'
-        f'relation["route"~"bus|train|subway|light_rail|monorail"](around:{query_radius},{lat},{lng});'
+        f'node["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
+        f'nwr["amenity"="bus_station"](around:{max(query_radius, 3500)},{lat},{lng});'
+        f'node["public_transport"="platform"](around:{min(query_radius, 2500)},{lat},{lng});'
+        f'node["railway"~"station|halt"](around:{rail_radius},{lat},{lng});'
+        f'node["station"="subway"](around:{min(rail_radius, 5000)},{lat},{lng});'
         f");"
-        f"out center 280;"
+        f"out center 220;"
     )
 
     mirrors = [settings.overpass_url]
@@ -154,10 +218,10 @@ async def ensure_india_osm_transit(
 
     elements: list[dict] | None = None
     async with httpx.AsyncClient(
-        timeout=8.5,
+        timeout=4.5,
         headers={"User-Agent": "Findit-India-Transit/0.2"},
     ) as client:
-        for url in mirrors:
+        for url in mirrors[:3]:
             try:
                 resp = await client.post(url, data={"data": overpass_ql})
                 resp.raise_for_status()
@@ -167,12 +231,29 @@ async def ensure_india_osm_transit(
             except Exception as exc:
                 logger.debug("Overpass mirror %s failed for (%.4f, %.4f): %s", url, lat, lng, exc)
 
+    bus_hits = (
+        sum(
+            1
+            for e in elements
+            if (e.get("tags") or {}).get("highway") == "bus_stop"
+            or (e.get("tags") or {}).get("amenity") == "bus_station"
+            or (e.get("tags") or {}).get("public_transport") in {"platform", "stop_position"}
+        )
+        if elements is not None
+        else 0
+    )
+    if elements is None or bus_hits < 2:
+        nom_items = await _fetch_nominatim_bus_stops(lat=lat, lng=lng, radius_m=query_radius)
+        if nom_items:
+            elements = list(elements or []) + nom_items
+
     if elements is None:
         _FAILED_AREA_RETRY_AT[area_key] = time.monotonic() + _FAILED_RETRY_COOLDOWN_SEC
         return 0
 
     _FAILED_AREA_RETRY_AT.pop(area_key, None)
-    _FETCHED_AREA_KEYS.add(area_key)
+    if elements:
+        _FETCHED_AREA_KEYS.add(area_key)
 
     now = datetime.now(timezone.utc)
     added_stops = 0

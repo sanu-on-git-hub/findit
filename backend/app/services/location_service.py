@@ -45,9 +45,11 @@ class LocationService:
                 for stop, dist in raw_candidates
                 if matches_travel_mode(stop.operator_code, mode_norm)
             ][:limit]
-            if not selected and search_radius < 5500:
+            for expand_r in (5500, 15000):
+                if selected or search_radius >= expand_r:
+                    break
                 wider_candidates = self.repo.find_nearby_stops(
-                    lat=lat, lng=lng, radius_m=5500, limit=320
+                    lat=lat, lng=lng, radius_m=expand_r, limit=320
                 )
                 selected = [
                     (stop, dist)
@@ -61,6 +63,10 @@ class LocationService:
             if not primary:
                 primary = self.repo.find_nearby_stops(
                     lat=lat, lng=lng, radius_m=5500, limit=limit
+                )
+            if not primary:
+                primary = self.repo.find_nearby_stops(
+                    lat=lat, lng=lng, radius_m=15000, limit=limit
                 )
             selected_ids = {s.id for s, _ in primary[:limit]}
             selected = list(primary[:limit])

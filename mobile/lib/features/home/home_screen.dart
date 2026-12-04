@@ -52,15 +52,30 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen>
+    with WidgetsBindingObserver {
   bool _modePromptOpen = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Future.microtask(
       () => ref.read(currentLocationProvider.notifier).detectOnStartup(),
     );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      ref.read(currentLocationProvider.notifier).refreshOnResume();
+    }
   }
 
   Future<void> _showTravelModePrompt(
@@ -911,10 +926,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     children: [
                       EmptyStateView(
                         icon: Icons.cloud_off_rounded,
-                        title: 'Backend not reachable yet',
+                        title: 'Connecting to Findit server...',
                         subtitle:
-                            'Trying: ${api.currentBaseUrl}\nError: $err\n\nCheck that uvicorn is running with --host 0.0.0.0 --port 8000 and Windows Firewall allows port 8000.',
-                        actionLabel: 'Retry',
+                            'Trying: ${api.currentBaseUrl}\nFree cloud servers can take ~25s to wake up on first open.\nError: $err',
+                        actionLabel: 'Retry now',
                         onAction: () {
                           ref.invalidate(backendHealthProvider);
                           ref.invalidate(homeNearbyStopsProvider(nearbyQuery));

@@ -159,48 +159,58 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     }
   }
 
+  /// Automatically retries GPS when the user turns Location ON and resumes the app.
+  Future<void> refreshOnResume() async {
+    if (_manualSelected || state.isLoading) return;
+    final current = state.valueOrNull;
+    if (current == null || !current.isGps) {
+      await detectCurrentLocation();
+    }
+  }
+
   Future<Position?> _acquireBestPosition() async {
     if (kIsWeb) {
+      for (final (acc, secs) in const [
+        (LocationAccuracy.high, 7),
+        (LocationAccuracy.medium, 6),
+        (LocationAccuracy.low, 5),
+      ]) {
+        try {
+          return await Geolocator.getCurrentPosition(
+            locationSettings: LocationSettings(
+              accuracy: acc,
+              timeLimit: Duration(seconds: secs),
+            ),
+          );
+        } catch (e) {
+          if (e is PermissionDeniedException) rethrow;
+        }
+      }
+      return null;
+    }
+
+    for (final (acc, secs) in const [
+      (LocationAccuracy.high, 8),
+      (LocationAccuracy.low, 5),
+    ]) {
       try {
         return await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 7),
+          locationSettings: LocationSettings(
+            accuracy: acc,
+            timeLimit: Duration(seconds: secs),
           ),
         );
       } catch (e) {
-        if (e is PermissionDeniedException) rethrow;
-        return await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.medium,
-            timeLimit: Duration(seconds: 6),
-          ),
-        );
+        if (e is PermissionDeniedException ||
+            e is LocationServiceDisabledException) {
+          rethrow;
+        }
       }
     }
-
     try {
-      return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.bestForNavigation,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
-    } catch (e) {
-      if (e is PermissionDeniedException ||
-          e is LocationServiceDisabledException) {
-        rethrow;
-      }
-      try {
-        return await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.medium,
-            timeLimit: Duration(seconds: 6),
-          ),
-        );
-      } catch (_) {
-        return await Geolocator.getLastKnownPosition();
-      }
+      return await Geolocator.getLastKnownPosition();
+    } catch (_) {
+      return null;
     }
   }
 

@@ -11,8 +11,8 @@ class TrackerApiClient {
             Dio(
               BaseOptions(
                 baseUrl: AppConfig.runtimeApiBaseUrl,
-                connectTimeout: const Duration(seconds: 8),
-                receiveTimeout: const Duration(seconds: 15),
+                connectTimeout: const Duration(seconds: 15),
+                receiveTimeout: const Duration(seconds: 35),
                 headers: const {'Content-Type': 'application/json'},
               ),
             );
