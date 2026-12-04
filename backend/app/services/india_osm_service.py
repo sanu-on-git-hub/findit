@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import logging
+import time
 
 import httpx
 
@@ -15,8 +16,17 @@ from app.repositories.transit_repository import (
 
 logger = logging.getLogger(__name__)
 
-# Cache fetched ~5km grid areas so Overpass isn't re-queried on every request
+# Cache successfully fetched ~5km grid areas, plus short retry cooldown for failed lookups
 _FETCHED_AREA_KEYS: set[tuple[int, int]] = set()
+_FAILED_AREA_RETRY_AT: dict[tuple[int, int], float] = {}
+_FAILED_RETRY_COOLDOWN_SEC = 90.0
+
+_OVERPASS_MIRRORS: tuple[str, ...] = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.openstreetmap.ru/api/interpreter",
+)
 
 
 def _infer_city_operator(lat: float, lng: float, raw_operator: str = "") -> tuple[str, str]:
@@ -27,6 +37,7 @@ def _infer_city_operator(lat: float, lng: float, raw_operator: str = "") -> tupl
         ("DTC", "Delhi Transport Corporation"),
         ("BMTC", "Bengaluru Metropolitan Transport Corporation"),
         ("MTC", "Metropolitan Transport Corporation Chennai"),
+        ("TGSRTC", "Telangana State Road Transport Corporation"),
         ("TSRTC", "Telangana State Road Transport Corporation"),
         ("MSRTC", "Maharashtra State Road Transport Corporation"),
         ("GSRTC", "Gujarat State Road Transport Corporation"),
@@ -44,6 +55,10 @@ def _infer_city_operator(lat: float, lng: float, raw_operator: str = "") -> tupl
         ("AMTS", "Ahmedabad Municipal Transport Service"),
         ("CTU", "Chandigarh Transport Undertaking"),
         ("JCTSL", "Jaipur City Transport Services"),
+        ("AICTSL", "Indore Atal City Transport Services (AICTSL)"),
+        ("CITILINC", "Nashik Citilinc City Bus"),
+        ("NMPL", "Nagpur Aapli Bus (NMPL)"),
+        ("SITILINK", "Surat Sitilink BRTS & City Bus"),
         ("TMT", "Thane Municipal Transport"),
         ("NMMT", "Navi Mumbai Municipal Transport"),
     ]:
@@ -51,24 +66,42 @@ def _infer_city_operator(lat: float, lng: float, raw_operator: str = "") -> tupl
             return code, name
 
     if is_within_mmr(lat, lng):
+        if 19.16 <= lat <= 19.30 and 72.93 <= lng <= 73.06:
+            return "TMT", "Thane Municipal Transport"
+        if 19.00 <= lat <= 19.16 and 72.97 <= lng <= 73.12:
+            return "NMMT", "Navi Mumbai Municipal Transport"
         return "BEST", "Brihanmumbai Electric Supply and Transport"
-    if 18.40 <= lat <= 18.70 and 73.70 <= lng <= 74.05:
+    if 18.40 <= lat <= 18.72 and 73.68 <= lng <= 74.08:
         return "PMPML", "Pune Mahanagar Parivahan Mahamandal"
-    if 28.40 <= lat <= 28.90 and 76.85 <= lng <= 77.45:
+    if 28.35 <= lat <= 28.95 and 76.80 <= lng <= 77.55:
         return "DTC", "Delhi Transport Corporation"
-    if 12.80 <= lat <= 13.15 and 77.40 <= lng <= 77.80:
+    if 12.78 <= lat <= 13.18 and 77.40 <= lng <= 77.82:
         return "BMTC", "Bengaluru Metropolitan Transport Corporation"
-    if 12.90 <= lat <= 13.25 and 80.10 <= lng <= 80.35:
+    if 12.88 <= lat <= 13.28 and 80.08 <= lng <= 80.36:
         return "MTC", "Metropolitan Transport Corporation Chennai"
-    if 17.25 <= lat <= 17.55 and 78.30 <= lng <= 78.65:
-        return "TSRTC", "Telangana State Road Transport Corporation"
-    if 22.45 <= lat <= 22.72 and 88.25 <= lng <= 88.50:
+    if 17.22 <= lat <= 17.58 and 78.28 <= lng <= 78.68:
+        return "TGSRTC", "Telangana State Road Transport Corporation"
+    if 22.42 <= lat <= 22.74 and 88.24 <= lng <= 88.52:
         return "WBTC", "West Bengal Transport Corporation"
-    if 22.95 <= lat <= 23.15 and 72.45 <= lng <= 72.70:
+    if 22.92 <= lat <= 23.18 and 72.42 <= lng <= 72.74:
         return "AMTS", "Ahmedabad Municipal Transport Service"
-    if 30.65 <= lat <= 30.80 and 76.70 <= lng <= 76.85:
+    if 21.10 <= lat <= 21.26 and 72.74 <= lng <= 72.92:
+        return "SITILINK", "Surat Sitilink BRTS & City Bus"
+    if 21.05 <= lat <= 21.24 and 79.00 <= lng <= 79.18:
+        return "NMPL", "Nagpur Aapli Bus (NMPL)"
+    if 19.93 <= lat <= 20.08 and 73.70 <= lng <= 73.88:
+        return "CITILINC", "Nashik Citilinc City Bus"
+    if 22.64 <= lat <= 22.80 and 75.78 <= lng <= 75.96:
+        return "AICTSL", "Indore Atal City Transport Services (AICTSL)"
+    if 23.16 <= lat <= 23.34 and 77.32 <= lng <= 77.52:
+        return "BCLL", "Bhopal City Link Limited (BCLL)"
+    if 26.76 <= lat <= 26.94 and 80.84 <= lng <= 81.05:
+        return "LCTSL", "Lucknow City Transport Services (LCTSL)"
+    if 25.54 <= lat <= 25.66 and 85.04 <= lng <= 85.26:
+        return "BSRTC", "Bihar State Road Transport Corporation"
+    if 30.64 <= lat <= 30.82 and 76.68 <= lng <= 76.88:
         return "CTU", "Chandigarh Transport Undertaking"
-    if 26.80 <= lat <= 27.00 and 75.70 <= lng <= 75.90:
+    if 26.78 <= lat <= 27.02 and 75.68 <= lng <= 75.92:
         return "JCTSL", "Jaipur City Transport Services"
     return "BUS", "India City & Regional Bus"
 
@@ -95,47 +128,72 @@ async def ensure_india_osm_transit(
     area_key = (round(lat / 0.045), round(lng / 0.045))
     if area_key in _FETCHED_AREA_KEYS:
         return 0
-    _FETCHED_AREA_KEYS.add(area_key)
+    retry_after = _FAILED_AREA_RETRY_AT.get(area_key, 0.0)
+    if retry_after > time.monotonic():
+        return 0
 
-    query_radius = max(radius_m, 2600)
-    rail_radius = max(radius_m, 6000)
+    query_radius = max(radius_m, 3000)
+    rail_radius = max(radius_m, 6500)
     overpass_ql = (
-        f"[out:json][timeout:8];"
+        f"[out:json][timeout:10];"
         f"("
-        f'node["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
-        f'node["amenity"="bus_station"](around:{query_radius},{lat},{lng});'
-        f'node["public_transport"~"platform|stop_position"](around:{query_radius},{lat},{lng});'
-        f'node["railway"~"station|halt|monorail"](around:{rail_radius},{lat},{lng});'
-        f'node["station"~"subway|monorail"](around:{rail_radius},{lat},{lng});'
+        f'nwr["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
+        f'nwr["amenity"="bus_station"](around:{query_radius},{lat},{lng});'
+        f'nwr["public_transport"~"platform|stop_position"](around:{query_radius},{lat},{lng});'
+        f'nwr["railway"~"station|halt|monorail"](around:{rail_radius},{lat},{lng});'
+        f'nwr["station"~"subway|monorail"](around:{rail_radius},{lat},{lng});'
         f'relation["route"~"bus|train|subway|light_rail|monorail"](around:{query_radius},{lat},{lng});'
         f");"
-        f"out body 260;"
+        f"out center 280;"
     )
-    try:
-        async with httpx.AsyncClient(
-            timeout=7.5,
-            headers={"User-Agent": "Findit-India-Transit/0.1"},
-        ) as client:
-            resp = await client.post(settings.overpass_url, data={"data": overpass_ql})
-            resp.raise_for_status()
-            elements = resp.json().get("elements", [])
-    except Exception as exc:
-        logger.debug("Overpass lookup failed for (%.4f, %.4f): %s", lat, lng, exc)
+
+    mirrors = [settings.overpass_url]
+    for fallback_url in _OVERPASS_MIRRORS:
+        if fallback_url not in mirrors:
+            mirrors.append(fallback_url)
+
+    elements: list[dict] | None = None
+    async with httpx.AsyncClient(
+        timeout=8.5,
+        headers={"User-Agent": "Findit-India-Transit/0.2"},
+    ) as client:
+        for url in mirrors:
+            try:
+                resp = await client.post(url, data={"data": overpass_ql})
+                resp.raise_for_status()
+                payload = resp.json()
+                elements = payload.get("elements", [])
+                break
+            except Exception as exc:
+                logger.debug("Overpass mirror %s failed for (%.4f, %.4f): %s", url, lat, lng, exc)
+
+    if elements is None:
+        _FAILED_AREA_RETRY_AT[area_key] = time.monotonic() + _FAILED_RETRY_COOLDOWN_SEC
         return 0
+
+    _FAILED_AREA_RETRY_AT.pop(area_key, None)
+    _FETCHED_AREA_KEYS.add(area_key)
 
     now = datetime.now(timezone.utc)
     added_stops = 0
     osm_nodes: dict[int, StopRecord] = {}
 
     for el in elements:
-        if el.get("type") != "node":
+        el_type = el.get("type")
+        if el_type not in {"node", "way"}:
             continue
         tags = el.get("tags") or {}
-        name = (tags.get("name") or tags.get("name:en") or "").strip()
-        if not name:
+        if "route" in tags and el_type != "node":
             continue
-        n_lat = float(el["lat"])
-        n_lng = float(el["lon"])
+
+        center = el.get("center") or {}
+        raw_lat = el.get("lat") if el.get("lat") is not None else center.get("lat")
+        raw_lng = el.get("lon") if el.get("lon") is not None else center.get("lon")
+        if raw_lat is None or raw_lng is None:
+            continue
+        n_lat = float(raw_lat)
+        n_lng = float(raw_lng)
+
         if tags.get("station") == "subway" or tags.get("subway") == "yes":
             op_code, op_name = "METRO", "India Metro Rail"
         elif (
@@ -151,6 +209,30 @@ async def ensure_india_osm_transit(
             op_code, op_name = city_op, f"{city_op} Main Bus Stand"
         else:
             op_code, op_name = _infer_city_operator(n_lat, n_lng, str(tags.get("operator", "")))
+
+        name = (
+            tags.get("name")
+            or tags.get("name:en")
+            or tags.get("loc_name")
+            or tags.get("alt_name")
+            or tags.get("official_name")
+            or ""
+        ).strip()
+        if not name:
+            is_bus_stop_tag = (
+                tags.get("highway") == "bus_stop"
+                or tags.get("amenity") == "bus_station"
+                or tags.get("public_transport") in {"platform", "stop_position"}
+            )
+            if not is_bus_stop_tag:
+                continue
+            ref_tag = (tags.get("ref") or tags.get("addr:street") or "").strip()
+            name = (
+                f"{op_code} Bus Stop ({ref_tag})"
+                if ref_tag
+                else f"{op_code} Bus Stop #{str(el['id'])[-4:]}"
+            )
+
         if op_code not in repo.store.operators:
             repo.store.operators[op_code] = OperatorRecord(
                 id=deterministic_uuid(f"op:{op_code}"),
@@ -160,17 +242,24 @@ async def ensure_india_osm_transit(
                 live_gps_available=False,
                 last_feed_sync_at=now - timedelta(minutes=2),
             )
-        sid = deterministic_uuid(f"osm-stop:{el['id']}")
+        sid = (
+            deterministic_uuid(f"osm-stop:{el['id']}")
+            if el_type == "node"
+            else deterministic_uuid(f"osm-stop:{el_type}:{el['id']}")
+        )
         stop = StopRecord(
             id=sid,
             operator_code=op_code,
-            external_id=f"osm:{el['id']}",
+            external_id=f"osm:{el_type}:{el['id']}" if el_type != "node" else f"osm:{el['id']}",
             name=name,
             lat=n_lat,
             lng=n_lng,
         )
         repo.store.stops[sid] = stop
-        osm_nodes[int(el["id"])] = stop
+        if el_type == "node":
+            osm_nodes[int(el["id"])] = stop
+        else:
+            osm_nodes[-int(el["id"])] = stop
         added_stops += 1
 
     # Build any OSM-mapped bus/rail relations whose member stops are in osm_nodes

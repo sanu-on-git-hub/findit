@@ -29,7 +29,6 @@ EXPRESS_BUS_OPERATORS = frozenset(
         "ASTC",
         "JKSRTC",
         "PRTC",
-        "AICTSL",
     }
 )
 RAIL_OPERATOR_CODES = (
@@ -2932,4 +2931,283 @@ def inject_mumbai_rail_and_metro_network(
         (22, 24),
         headway_minutes=15,
         route_name="MTC AC Volvo (Anna Nagar ↔ T Nagar ↔ Velachery)",
+    )
+
+    # 21. Extended All-India Rail (Konkan / Trunk Express), Metro & Tier-2 City Bus Corridors
+    for op_code, op_name in [
+        ("AICTSL", "Indore Atal City Transport Services (iBus BRTS)"),
+        ("CITILINC", "Nashik Citilinc City Bus"),
+        ("NMPL", "Nagpur Aapli Bus (NMPL)"),
+        ("SITILINK", "Surat Sitilink BRTS & City Bus"),
+        ("BCLL", "Bhopal City Link Limited (MyBus BRTS)"),
+        ("LCTSL", "Lucknow City Transport Services (LCTSL)"),
+        ("TGSRTC", "Telangana State Road Transport Corporation"),
+    ]:
+        if op_code not in store.operators:
+            store.operators[op_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{op_code}"),
+                code=op_code,
+                name=op_name,
+                status="active",
+                live_gps_available=False,
+                last_feed_sync_at=now - timedelta(minutes=1),
+            )
+
+    # Tier-1 & Tier-2 City Bus Corridors (Indore, Nashik, Nagpur, Surat, Bhopal, Lucknow, Ahmedabad, Chandigarh, Jaipur, Kolkata, Kochi)
+    add_bidirectional_line(
+        "AICTSL",
+        "AICTSL-IBUS",
+        [
+            ("Dewas Naka iBus BRTS", 22.7720, 75.9026),
+            ("Vijay Nagar Square iBus", 22.7533, 75.8937),
+            ("Indore Railway Stn iBus", 22.7177, 75.8685),
+            ("Rajwada Bus Stop", 22.7186, 75.8544),
+            ("Bhawarkuan iBus BRTS", 22.6902, 75.8655),
+        ],
+        (10, 14, 7, 12),
+        headway_minutes=8,
+        route_name="Indore iBus BRTS Corridor (Dewas Naka ↔ Vijay Nagar ↔ Rajwada ↔ Bhawarkuan)",
+    )
+    add_bidirectional_line(
+        "CITILINC",
+        "CITILINC-101",
+        [
+            ("Nashik Road Railway Stn ST", 19.9479, 73.8414),
+            ("Dwarka Circle Citilinc", 19.9922, 73.7979),
+            ("CBS Nashik Citilinc", 20.0024, 73.7824),
+            ("Panchavati Nimani ST", 20.0110, 73.7924),
+            ("Satpur MIDC Bus Stn", 20.0063, 73.7290),
+        ],
+        (18, 9, 8, 18),
+        headway_minutes=12,
+        route_name="Nashik Citilinc AC (Nashik Rd ↔ CBS ↔ Panchavati ↔ Satpur)",
+    )
+    add_bidirectional_line(
+        "NMPL",
+        "NMPL-1",
+        [
+            ("Sitabuldi Morbhavan Bus Stn", 21.1434, 79.0806),
+            ("Dharampeth Shankar Nagar Bus Stn", 21.1391, 79.0593),
+            ("Nagpur Airport Bus Stn", 21.0922, 79.0472),
+            ("MIHAN Khapri Terminal", 21.0616, 79.0427),
+        ],
+        (10, 16, 12),
+        headway_minutes=15,
+        route_name="Nagpur Aapli Bus EV (Sitabuldi ↔ Airport ↔ MIHAN)",
+    )
+    add_bidirectional_line(
+        "SITILINK",
+        "SITILINK-B1",
+        [
+            ("Surat Railway Station BRTS", 21.2054, 72.8408),
+            ("Athwa Gate Sitilink", 21.1820, 72.8116),
+            ("Adajan Gam BRTS", 21.1992, 72.7932),
+            ("Vesu VIP Road BRTS", 21.1418, 72.7709),
+        ],
+        (14, 12, 18),
+        headway_minutes=10,
+        route_name="Surat Sitilink BRTS (Railway Stn ↔ Athwa ↔ Adajan ↔ Vesu)",
+    )
+    add_bidirectional_line(
+        "BCLL",
+        "BCLL-SR1",
+        [
+            ("Bairagarh Sant Hirdaram ST", 23.2683, 77.3396),
+            ("New Market TT Nagar BCLL", 23.2356, 77.4004),
+            ("MP Nagar Zone 1 BCLL", 23.2332, 77.4343),
+            ("Rani Kamlapati Stn BRTS", 23.2217, 77.4388),
+        ],
+        (20, 12, 8),
+        headway_minutes=12,
+        route_name="Bhopal BCLL Red Line (Bairagarh ↔ New Market ↔ MP Nagar ↔ Rani Kamlapati)",
+    )
+    add_bidirectional_line(
+        "LCTSL",
+        "LCTSL-101",
+        [
+            ("Alambagh ISBT Bus Stn", 26.8147, 80.8962),
+            ("Charbagh Railway Stn Bus", 26.8317, 80.9191),
+            ("Hazratganj GPO Bus Stn", 26.8467, 80.9462),
+            ("Gomti Nagar Vibhuti Khand", 26.8617, 81.0067),
+        ],
+        (10, 12, 20),
+        headway_minutes=12,
+        route_name="Lucknow City AC Bus (Alambagh ↔ Charbagh ↔ Hazratganj ↔ Gomti Nagar)",
+    )
+    add_bidirectional_line(
+        "AMTS",
+        "AMTS-BRTS",
+        [
+            ("Naroda Gam Janmarg BRTS", 23.0686, 72.6536),
+            ("Kalupur Railway Stn BRTS", 23.0268, 72.6009),
+            ("Lal Darwaja AMTS Terminus", 23.0247, 72.5806),
+            ("Paldi AMTS BRTS", 23.0120, 72.5624),
+            ("Satellite Shivranjani BRTS", 23.0247, 72.5318),
+        ],
+        (18, 8, 9, 12),
+        headway_minutes=10,
+        route_name="Ahmedabad Janmarg BRTS / AMTS (Naroda ↔ Kalupur ↔ Lal Darwaja ↔ Satellite)",
+    )
+    add_bidirectional_line(
+        "CTU",
+        "CTU-201",
+        [
+            ("Chandigarh Sector 17 ISBT", 30.7398, 76.7827),
+            ("Chandigarh Sector 43 ISBT", 30.7159, 76.7438),
+            ("Mohali Phase 7 CTU", 30.7046, 76.7179),
+            ("Panchkula Bus Stand CTU", 30.6942, 76.8606),
+        ],
+        (15, 12, 28),
+        headway_minutes=12,
+        route_name="CTU AC Electric City Bus (Sec 17 ↔ Sec 43 ↔ Mohali ↔ Panchkula)",
+    )
+    add_bidirectional_line(
+        "JCTSL",
+        "JCTSL-AC1",
+        [
+            ("Sindhi Camp JCTSL Bus Stn", 26.9221, 75.7980),
+            ("Badi Chaupar JCTSL", 26.9234, 75.8267),
+            ("Malviya Nagar Gaurav Tower", 26.8549, 75.8053),
+            ("Mansarovar Metro JCTSL", 26.8794, 75.7501),
+        ],
+        (12, 22, 18),
+        headway_minutes=15,
+        route_name="Jaipur JCTSL AC Low-Floor (Sindhi Camp ↔ Badi Chaupar ↔ Malviya Nagar ↔ Mansarovar)",
+    )
+    add_bidirectional_line(
+        "WBTC",
+        "WBTC-AC12",
+        [
+            ("Howrah Maidan WBTC Terminus", 22.5825, 88.3388),
+            ("Esplanade Bus Stand", 22.5646, 88.3522),
+            ("Park Street WBTC Bus Stop", 22.5535, 88.3507),
+            ("Salt Lake Sec-V WBTC Hub", 22.5735, 88.4331),
+        ],
+        (12, 10, 26),
+        headway_minutes=12,
+        route_name="Kolkata WBTC AC Volvo (Howrah ↔ Esplanade ↔ Park Street ↔ Salt Lake Sec-V)",
+    )
+    add_bidirectional_line(
+        "KSRTC",
+        "KSRTC-KOCHI-C1",
+        [
+            ("Aluva KSRTC Bus Stn", 10.1076, 76.3516),
+            ("Edappally Lulu Mall Bus Stop", 10.0261, 76.3125),
+            ("Ernakulam MG Road Bus Stn", 9.9746, 76.2833),
+            ("Kochi Vyttila Hub", 9.9672, 76.3183),
+        ],
+        (22, 16, 12),
+        headway_minutes=12,
+        route_name="Kochi Low-Floor AC City Bus (Aluva ↔ Edappally ↔ MG Road ↔ Vyttila)",
+    )
+
+    # Major Missing Pan-India Rail Corridors (Konkan Railway, Howrah-Mumbai Mail, Netravati Kerala Exp, Karnataka Exp) + City Metros
+    add_bidirectional_line(
+        "IR",
+        "20101-KONKAN-VB",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Thane Express", 19.1860, 72.9759),
+            ("Panvel Express", 18.9894, 73.1204),
+            ("Chiplun Express", 17.5323, 73.5177),
+            ("Ratnagiri Express", 16.9902, 73.3120),
+            ("Kudal Express", 16.0124, 73.6869),
+            ("Madgaon (Goa)", 15.2720, 73.9581),
+        ],
+        (35, 35, 165, 95, 125, 95),
+        headway_minutes=240,
+        route_name="20101 CSMT – Madgaon (Goa) Vande Bharat / Konkan Express",
+        departure_minutes_ist=(325, 420, 945, 1380),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12809-HWH-MAIL",
+        [
+            ("CSMT Express", 18.9398, 72.8355),
+            ("Kalyan Jn Express", 19.2351, 73.1305),
+            ("Nashik Road Express", 19.9479, 73.8414),
+            ("Nagpur Jn", 21.1498, 79.0882),
+            ("Raipur Jn", 21.2568, 81.6296),
+            ("Bilaspur Jn", 22.0797, 82.1409),
+            ("Tatanagar Jn", 22.7695, 86.2102),
+            ("Howrah Jn (Kolkata)", 22.5839, 88.3426),
+        ],
+        (55, 165, 520, 250, 95, 380, 235),
+        headway_minutes=360,
+        route_name="12809 CSMT Mumbai – Nagpur – Bilaspur – Howrah Mail SF",
+        departure_minutes_ist=(490, 1270),
+    )
+    add_bidirectional_line(
+        "IR",
+        "16345-NETRAVATI",
+        [
+            ("Mumbai LTT Express", 19.0695, 72.8914),
+            ("Panvel Express", 18.9894, 73.1204),
+            ("Ratnagiri Express", 16.9902, 73.3120),
+            ("Madgaon (Goa)", 15.2720, 73.9581),
+            ("Mangaluru Jn", 12.8615, 74.8832),
+            ("Kozhikode Calicut", 11.2471, 75.7804),
+            ("Ernakulam Jn (Kochi)", 9.9690, 76.2909),
+            ("Thiruvananthapuram Central", 8.4875, 76.9525),
+        ],
+        (55, 255, 200, 290, 195, 185, 225),
+        headway_minutes=360,
+        route_name="16345 Netravati Express (Mumbai LTT ↔ Goa ↔ Mangaluru ↔ Kochi ↔ Trivandrum)",
+        departure_minutes_ist=(700,),
+    )
+    add_bidirectional_line(
+        "IR",
+        "12627-KARNATAKA",
+        [
+            ("New Delhi", 28.6429, 77.2191),
+            ("Agra Cantt", 27.1583, 77.9894),
+            ("Bhopal Jn", 23.2683, 77.4126),
+            ("Solapur Jn", 17.6599, 75.9064),
+            ("Bengaluru City", 12.9781, 77.5697),
+        ],
+        (165, 370, 610, 620),
+        headway_minutes=360,
+        route_name="12627 Karnataka SF Express (New Delhi ↔ Bhopal ↔ Solapur ↔ Bengaluru)",
+        departure_minutes_ist=(1220,),
+    )
+    add_bidirectional_line(
+        "METRO",
+        "PUNE-METRO-AQUA",
+        [
+            ("Vanaz Metro", 18.5105, 73.8079),
+            ("Deccan Gymkhana Metro", 18.5158, 73.8415),
+            ("Civil Court Interchange Metro", 18.5314, 73.8548),
+            ("Pune Railway Stn Metro", 18.5289, 73.8745),
+            ("Ramwadi Metro", 18.5529, 73.9163),
+        ],
+        (8, 5, 4, 11),
+        headway_minutes=7,
+        route_name="Pune Metro Aqua Line (Vanaz ↔ Civil Court ↔ Pune Station ↔ Ramwadi)",
+    )
+    add_bidirectional_line(
+        "METRO",
+        "AHM-METRO-BLUE",
+        [
+            ("Thaltej Gam Metro", 23.0496, 72.5015),
+            ("Old High Court Metro", 23.0389, 72.5675),
+            ("Kalupur Railway Metro", 23.0268, 72.6009),
+            ("Vastral Gam Metro", 22.9997, 72.6626),
+        ],
+        (14, 7, 15),
+        headway_minutes=10,
+        route_name="Ahmedabad Metro East–West Corridor (Thaltej ↔ Old High Court ↔ Kalupur ↔ Vastral)",
+    )
+    add_bidirectional_line(
+        "METRO",
+        "KOCHI-METRO-1",
+        [
+            ("Aluva Metro", 10.1098, 76.3496),
+            ("Edappally Metro", 10.0253, 76.3087),
+            ("MG Road Kochi Metro", 9.9746, 76.2833),
+            ("Vyttila Metro", 9.9672, 76.3183),
+            ("Tripunithura Terminal Metro", 9.9486, 76.3490),
+        ],
+        (16, 12, 8, 9),
+        headway_minutes=8,
+        route_name="Kochi Metro Line 1 (Aluva ↔ Edappally ↔ MG Road ↔ Vyttila ↔ Tripunithura)",
     )

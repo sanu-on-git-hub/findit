@@ -11,7 +11,7 @@ router = APIRouter()
 async def get_nearby_stops(
     lat: float = Query(..., ge=-90.0, le=90.0),
     lng: float = Query(..., ge=-180.0, le=180.0),
-    radius_m: int = Query(default=900, ge=100, le=5000),
+    radius_m: int = Query(default=900, ge=100, le=10000),
     limit: int = Query(default=15, ge=1, le=50),
     mode: str = Query(
         default="all",

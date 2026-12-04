@@ -764,3 +764,99 @@ def test_bus_geocoding_fallback_hydrates_osm_stops(monkeypatch) -> None:
     names = [r.name for r in res.results]
     assert "Baner Phata PMPML Bus Stop" in names
     assert any(r.place_id.startswith("stop:") and r.source == "transit_stop" for r in res.results)
+
+
+def test_overpass_mirror_failover_unnamed_way_and_all_india_expansion(monkeypatch) -> None:
+    from app.services import india_osm_service
+    from app.services.location_service import LocationService
+
+    now_live = datetime(2026, 11, 28, 7, 0, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=now_live)
+    inject_mumbai_rail_and_metro_network(store, now_utc=now_live)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    loc = LocationService(repo)
+    planner = RouteEngine(repo, ArrivalEngine(repo))
+
+    # 1. Verify Konkan Railway + Pune Metro + Indore iBus + Nashik Citilinc exist and route cleanly
+    goa = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=18.9398, lng=72.8355),
+            destination=NamedCoordinate(lat=15.2720, lng=73.9581, name="Madgaon Goa"),
+            travel_mode="express_train",
+        ),
+        now_utc=now_live,
+    )
+    assert any("20101" in (opt.route_title or "") for opt in goa.one_way_options)
+
+    indore = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=22.7720, lng=75.9026),
+            destination=NamedCoordinate(lat=22.6902, lng=75.8655, name="Bhawarkuan Indore"),
+            travel_mode="city_bus",
+        ),
+        now_utc=now_live,
+    )
+    assert indore.one_way_options and indore.one_way_options[0].total_estimated_fare_inr > 0
+
+    # 2. Overpass mirror failover + way center + unnamed bus_stop preservation
+    calls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _MirrorClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, *args, **kwargs):
+            calls.append(url)
+            if "overpass-api.de" in url:
+                raise RuntimeError("429 Too Many Requests")
+            return _FakeResp(
+                {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "id": 771001,
+                            "center": {"lat": 19.8762, "lon": 75.3433},
+                            "tags": {"name": "Aurangabad Central Bus Stand", "amenity": "bus_station"},
+                        },
+                        {
+                            "type": "node",
+                            "id": 771002,
+                            "lat": 19.8820,
+                            "lon": 75.3490,
+                            "tags": {"highway": "bus_stop", "ref": "MH-20"},
+                        },
+                    ]
+                }
+            )
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    india_osm_service._FAILED_AREA_RETRY_AT.clear()
+    monkeypatch.setattr(india_osm_service.settings, "enable_india_osm_overpass", True)
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _MirrorClient)
+
+    added = _drive_mock_coro(
+        india_osm_service.ensure_india_osm_transit(repo, lat=19.8762, lng=75.3433, radius_m=1200)
+    )
+    assert added == 2
+    assert len(calls) >= 2 and "overpass-api.de" in calls[0]
+
+    # 3. Nearby radius auto-expands up to 5.5 km when stops sit ~3.4 km away
+    nearby = loc.get_nearby_stops(lat=19.9050, lng=75.3433, radius_m=900, limit=5, mode="bus")
+    assert nearby.stops and any("Bus Stand" in s.name or "MH-20" in s.name for s in nearby.stops)

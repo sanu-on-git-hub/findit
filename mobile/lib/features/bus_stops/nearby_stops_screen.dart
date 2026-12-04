@@ -18,7 +18,7 @@ class NearbyStopsScreen extends ConsumerStatefulWidget {
 }
 
 class _NearbyStopsScreenState extends ConsumerState<NearbyStopsScreen> {
-  int _radiusM = 1500;
+  int _radiusM = 2500;
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +54,7 @@ class _NearbyStopsScreenState extends ConsumerState<NearbyStopsScreen> {
                             color: AppColors.textSecondary),
                       ),
                       const SizedBox(width: 10),
-                      for (final r in [400, 900, 1500, 2500]) ...[
+                      for (final r in [400, 900, 1500, 2500, 5000]) ...[
                         ChoiceChip(
                           label: Text(r >= 1000 ? '${r / 1000} km' : '$r m'),
                           selected: _radiusM == r,
@@ -93,10 +93,12 @@ class _NearbyStopsScreenState extends ConsumerState<NearbyStopsScreen> {
                 }
                 final stops = snapshot.data ?? [];
                 if (stops.isEmpty) {
-                  return const EmptyStateView(
+                  return EmptyStateView(
                     icon: Icons.location_searching_rounded,
-                    title: 'No bus stops in this radius',
-                    subtitle: 'Increase the walking radius above to see more stops.',
+                    title: 'No ${travelMode == TravelPreferenceMode.all ? 'stops' : travelMode.shortLabel} found within ${(_radiusM / 1000).toStringAsFixed(1)} km',
+                    subtitle: 'Expand the radius above to 5 km or tap Refresh GPS.',
+                    actionLabel: _radiusM < 5000 ? 'Expand to 5 km' : 'Retry',
+                    onAction: () => setState(() => _radiusM = 5000),
                   );
                 }
                 return ListView(

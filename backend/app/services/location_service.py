@@ -45,13 +45,28 @@ class LocationService:
                 for stop, dist in raw_candidates
                 if matches_travel_mode(stop.operator_code, mode_norm)
             ][:limit]
+            if not selected and search_radius < 5500:
+                wider_candidates = self.repo.find_nearby_stops(
+                    lat=lat, lng=lng, radius_m=5500, limit=320
+                )
+                selected = [
+                    (stop, dist)
+                    for stop, dist in wider_candidates
+                    if matches_travel_mode(stop.operator_code, mode_norm)
+                ][:limit]
         else:
             primary = [(s, d) for s, d in raw_candidates if d <= radius_m]
+            if not primary and raw_candidates:
+                primary = raw_candidates[:limit]
+            if not primary:
+                primary = self.repo.find_nearby_stops(
+                    lat=lat, lng=lng, radius_m=5500, limit=limit
+                )
             selected_ids = {s.id for s, _ in primary[:limit]}
             selected = list(primary[:limit])
 
             best_special: list[tuple] = []
-            for target_mode in ("local", "express_train", "express_bus", "metro", "mono"):
+            for target_mode in ("bus", "local", "express_train", "express_bus", "metro", "mono"):
                 match = next(
                     (
                         (s, d)
@@ -118,7 +133,13 @@ class LocationService:
             if transit_mode_for_operator(s.operator_code) in {"bus", "city_bus", "express_bus"}
         )
         if len(res.stops) < 6 or (mode_norm in {"all", "bus", "city_bus"} and bus_count < 3):
-            added = await ensure_india_osm_transit(self.repo, lat=lat, lng=lng, radius_m=radius_m)
+            added = await ensure_india_osm_transit(
+                self.repo, lat=lat, lng=lng, radius_m=max(radius_m, 2800)
+            )
+            if added == 0 and bus_count == 0 and mode_norm in {"all", "bus", "city_bus"}:
+                added = await ensure_india_osm_transit(
+                    self.repo, lat=lat, lng=lng, radius_m=5000
+                )
             if added > 0:
                 res = self.get_nearby_stops(
                     lat=lat, lng=lng, radius_m=radius_m, limit=limit, mode=mode

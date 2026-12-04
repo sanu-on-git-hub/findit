@@ -90,8 +90,8 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
       if (mounted) setState(() => _sharingOnboardGps = true);
       Future<void> pushPos(Position pos) async {
         final spd = pos.speed.isFinite && pos.speed > 0.5
-            ? (pos.speed * 3.6).clamp(1.0, 110.0)
-            : 22.0;
+            ? (pos.speed * 3.6).clamp(1.0, 145.0)
+            : 26.0;
         try {
           await ref.read(apiClientProvider).sendVehicleTelemetry(
                 routeId: widget.routeId,
@@ -104,12 +104,17 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
         } catch (_) {}
       }
 
-      final current = await Geolocator.getCurrentPosition();
+      final current = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
       await pushPos(current);
       _onboardGpsSub = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.best,
-          distanceFilter: 8,
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 5,
         ),
       ).listen(pushPos, onError: (_) {});
     } catch (_) {

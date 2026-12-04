@@ -226,7 +226,21 @@ class _JourneyNavigationScreenState
     } catch (_) {}
   }
 
-  void _updateTrafficFromSpeed(double speedKmh) {
+  void _updateTrafficFromSpeed(double speedKmh, {bool? isRail}) {
+    final railMode = isRail ?? (_nextBusLeg?.isRail ?? false);
+    if (railMode) {
+      if (speedKmh < 12.0) {
+        _liveTrafficLevel = 'moderate';
+        _liveTrafficLabel = 'Signal Hold / Slowing (${speedKmh.round()} km/h)';
+      } else if (speedKmh < 32.0) {
+        _liveTrafficLevel = 'clear';
+        _liveTrafficLabel = 'Approaching / Cruising (${speedKmh.round()} km/h)';
+      } else {
+        _liveTrafficLevel = 'clear';
+        _liveTrafficLabel = 'On-Time High Speed (${speedKmh.round()} km/h)';
+      }
+      return;
+    }
     if (speedKmh < 11.0) {
       _liveTrafficLevel = 'heavy';
       _liveTrafficLabel = 'Heavy Traffic (${speedKmh.round()} km/h)';
@@ -270,7 +284,8 @@ class _JourneyNavigationScreenState
           pos.longitude,
         );
         if (movedM >= 6.0) {
-          instSpeedKmh = math.min(85.0, (movedM / dtSec) * 3.6);
+          final maxCap = currentLeg.isRail ? 145.0 : 95.0;
+          instSpeedKmh = math.min(maxCap, (movedM / dtSec) * 3.6);
         }
       }
     }
@@ -283,7 +298,7 @@ class _JourneyNavigationScreenState
         _smoothedSpeedKmh = _smoothedSpeedKmh > 0
             ? (_smoothedSpeedKmh * 0.65 + instSpeedKmh * 0.35)
             : instSpeedKmh;
-        _updateTrafficFromSpeed(_smoothedSpeedKmh);
+        _updateTrafficFromSpeed(_smoothedSpeedKmh, isRail: currentLeg.isRail);
       }
     });
 
@@ -385,9 +400,11 @@ class _JourneyNavigationScreenState
     }
 
     final offRouteDist = math.min(bestPerpDist, nearestStopDist);
+    final double baseCorridorM = busLeg.isRail ? 1200.0 : 650.0;
+    final double maxCorridorM = busLeg.isRail ? 1800.0 : 1000.0;
     final double corridorThresholdM = (accuracyM != null && accuracyM > 150)
-        ? math.min(1000.0, 400.0 + accuracyM * 0.5)
-        : 650.0;
+        ? math.min(maxCorridorM, baseCorridorM * 0.65 + accuracyM * 0.5)
+        : baseCorridorM;
 
     if (offRouteDist > corridorThresholdM) {
       if (isLocalGps && mounted) {
@@ -517,13 +534,26 @@ class _JourneyNavigationScreenState
     }
   }
 
+  double _normalSimSpeed(JourneyLeg busLeg) {
+    if (TransitModes.isExpressTrain(busLeg.operatorCode, busLeg.routeNumber)) {
+      return 74.0;
+    }
+    if (busLeg.isMetro) return 38.0;
+    if (busLeg.isRail) return 44.0;
+    if (TransitModes.isExpressBus(busLeg.operatorCode, busLeg.routeNumber)) {
+      return 50.0;
+    }
+    return 24.0;
+  }
+
   void _toggleHeavyTrafficSim(JourneyLeg busLeg) {
     setState(() {
       _heavyTrafficSim = !_heavyTrafficSim;
-      final simSpeed = _heavyTrafficSim ? 7.5 : 24.0;
+      final delayedSpeed = busLeg.isRail ? 16.0 : 7.5;
+      final simSpeed = _heavyTrafficSim ? delayedSpeed : _normalSimSpeed(busLeg);
       _liveSpeedKmh = simSpeed;
       _smoothedSpeedKmh = simSpeed;
-      _updateTrafficFromSpeed(simSpeed);
+      _updateTrafficFromSpeed(simSpeed, isRail: busLeg.isRail);
     });
     final stops = _stopsForBusLeg(busLeg);
     if (stops.isNotEmpty) {
@@ -546,15 +576,16 @@ class _JourneyNavigationScreenState
     final stops = _stopsForBusLeg(busLeg);
     if (_onBusStopIndex >= stops.length - 1) return;
 
-    final simSpeed = _heavyTrafficSim ? 7.5 : 24.0;
+    final delayedSpeed = busLeg.isRail ? 16.0 : 7.5;
+    final simSpeed = _heavyTrafficSim ? delayedSpeed : _normalSimSpeed(busLeg);
     setState(() {
       _simulatingRide = true;
       _isMovingBetweenStops = true;
       if (_segmentFraction < 0.05) _segmentFraction = 0.08;
       _liveSpeedKmh = simSpeed;
       _smoothedSpeedKmh = simSpeed;
-      _trackingSourceLabel = 'Live Demo Ride';
-      _updateTrafficFromSpeed(simSpeed);
+      _trackingSourceLabel = 'Live Demo Ride (${_activeVehicleWord(busLeg)})';
+      _updateTrafficFromSpeed(simSpeed, isRail: busLeg.isRail);
     });
 
     _simTimer = Timer.periodic(const Duration(milliseconds: 750), (timer) {
@@ -685,7 +716,7 @@ class _JourneyNavigationScreenState
       }
     }
     if (stops.isNotEmpty) {
-      _pushTelemetryPing(busLeg, stops.first.lat, stops.first.lng, 18.0);
+      _pushTelemetryPing(busLeg, stops.first.lat, stops.first.lng, _effectiveBusSpeedKmh);
     }
   }
 

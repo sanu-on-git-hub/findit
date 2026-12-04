@@ -34,8 +34,8 @@ final homeNearbyStopsProvider =
   return api.fetchNearbyStops(
     lat: q.point.lat,
     lng: q.point.lng,
-    radiusM: q.mode == 'all' ? 1200 : 2200,
-    limit: 8,
+    radiusM: q.mode == 'all' ? 2000 : 3500,
+    limit: 12,
     mode: q.mode,
   );
 });
@@ -192,6 +192,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: () async {
+            await ref
+                .read(currentLocationProvider.notifier)
+                .detectCurrentLocation();
             ref.invalidate(homeNearbyStopsProvider(nearbyQuery));
           },
           child: ListView(
@@ -760,10 +763,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   if (stops.isEmpty) {
                     return EmptyStateView(
                       icon: Icons.departure_board_rounded,
-                      title: 'No bus stops within 900 m',
+                      title: travelMode == TravelPreferenceMode.all
+                          ? 'No transit stops within 2.0 km'
+                          : 'No ${travelMode.shortLabel} stops within 3.5 km',
                       subtitle:
-                          'Try expanding your radius or picking a Mumbai transit hub.',
-                      actionLabel: 'Browse all nearby stops',
+                          'Pull down to refresh GPS, expand search to 5 km, or search any city / bus stand.',
+                      actionLabel: 'Browse wider radius (5 km)',
                       onAction: () => context.push('/nearby-stops'),
                     );
                   }
@@ -775,8 +780,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         centerLabel: activePoint.label,
                         nearbyStops: stops,
                         radiusM: travelMode == TravelPreferenceMode.all
-                            ? 1500
-                            : 2200,
+                            ? 2000
+                            : 3500,
                         onSelectStop: (stop) => context.push(
                           '/stops/${stop.stopId}/arrivals',
                           extra: stop.name,

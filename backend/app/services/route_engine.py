@@ -26,7 +26,11 @@ from app.schemas.transit import (
 from app.services.arrival_engine import IST, ArrivalEngine, classify_traffic
 from app.services.fare_service import estimate_bus_fare_inr, estimate_route_distance_km
 from app.services.india_osm_service import _infer_city_operator, ensure_india_osm_transit
-from app.services.mumbai_rail_service import is_rail_operator, matches_travel_mode
+from app.services.mumbai_rail_service import (
+    EXPRESS_BUS_OPERATORS,
+    is_rail_operator,
+    matches_travel_mode,
+)
 
 TRANSFER_WALK_MAX_M = 500
 TRANSFER_BUFFER_MIN = 4
@@ -208,13 +212,13 @@ class RouteEngine:
         self, request: JourneyPlanRequest, now_utc: Optional[datetime] = None
     ) -> JourneyPlanResponse:
         await ensure_india_osm_transit(
-            self.repo, lat=request.origin.lat, lng=request.origin.lng, radius_m=max(request.max_walk_m, 2200)
+            self.repo, lat=request.origin.lat, lng=request.origin.lng, radius_m=max(request.max_walk_m, 3000)
         )
         await ensure_india_osm_transit(
             self.repo,
             lat=request.destination.lat,
             lng=request.destination.lng,
-            radius_m=max(request.max_walk_m, 2200),
+            radius_m=max(request.max_walk_m, 3000),
         )
         return self.plan_journeys(request, now_utc=now_utc)
 
@@ -1114,10 +1118,10 @@ class RouteEngine:
         for stop, dist in wide:
             if stop.id in seen_ids:
                 continue
-            is_special_hub = is_rail_operator(stop.operator_code) or stop.operator_code.upper() in {
-                "MSRTC",
-                "STATE BUS",
-            }
+            is_special_hub = (
+                is_rail_operator(stop.operator_code)
+                or stop.operator_code.upper() in EXPRESS_BUS_OPERATORS
+            )
             if is_special_hub:
                 mode_ok = matches_travel_mode(stop.operator_code, travel_mode)
                 op_ok = allowed_ops is None or stop.operator_code.upper() in allowed_ops
@@ -1136,7 +1140,8 @@ class RouteEngine:
             for stop, dist in intercity_wide:
                 if stop.id in seen_ids:
                     continue
-                if stop.operator_code.upper() not in {"IR", "MSRTC", "STATE BUS"}:
+                op_u = stop.operator_code.upper()
+                if op_u != "IR" and op_u not in EXPRESS_BUS_OPERATORS:
                     continue
                 mode_ok = matches_travel_mode(stop.operator_code, travel_mode)
                 op_ok = allowed_ops is None or stop.operator_code.upper() in allowed_ops

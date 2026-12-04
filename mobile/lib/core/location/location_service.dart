@@ -127,6 +127,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   bool _manualSelected = false;
   StreamSubscription<Position>? _refineSub;
   Timer? _refineTimer;
+  DateTime? _lastFixAt;
 
   LocationController(this._ref, this._api)
       : super(const AsyncValue.data(MumbaiPresetLocation.andheriEast));
@@ -148,6 +149,14 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     if (_startupAttempted || _manualSelected) return;
     _startupAttempted = true;
     await detectCurrentLocation();
+  }
+
+  Future<void> refreshIfStale({Duration maxAge = const Duration(seconds: 75)}) async {
+    if (_manualSelected) return;
+    final age = _lastFixAt == null ? const Duration(hours: 1) : DateTime.now().difference(_lastFixAt!);
+    if (age >= maxAge) {
+      await detectCurrentLocation();
+    }
   }
 
   Future<Position?> _acquireBestPosition() async {
@@ -327,7 +336,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         },
         onError: (_) => _stopRefinement(),
       );
-      _refineTimer = Timer(const Duration(seconds: 12), _stopRefinement);
+      _refineTimer = Timer(const Duration(seconds: 16), _stopRefinement);
     } catch (_) {}
   }
 
@@ -408,6 +417,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         return;
       }
 
+      _lastFixAt = DateTime.now();
       await _applyPosition(pos, resolveLabel: true, emitPromptTick: true);
       _startPrecisionRefinement(pos);
     } on PermissionDeniedException {
