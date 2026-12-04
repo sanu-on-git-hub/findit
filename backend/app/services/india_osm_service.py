@@ -178,17 +178,14 @@ async def ensure_india_osm_transit(
     if not settings.enable_india_osm_overpass:
         return 0
 
-    existing = repo.find_nearby_stops(lat=lat, lng=lng, radius_m=min(radius_m, 1400), limit=12)
-    if is_within_mmr(lat, lng):
-        has_bus = sum(1 for s, _ in existing if s.operator_code not in {"WR", "CR", "HR", "TH", "RAIL", "IR", "METRO", "MONO"}) >= 3
-        has_rail = any(s.operator_code in {"WR", "CR", "HR", "TH", "RAIL", "IR", "METRO", "MONO"} for s, _ in existing)
-        if has_bus and has_rail:
-            return 0
-    elif len(existing) >= 8:
-        has_bus = any(s.operator_code not in {"RAIL", "IR", "METRO", "MONO"} for s, _ in existing)
-        has_rail = any(s.operator_code in {"RAIL", "IR", "METRO", "MONO"} for s, _ in existing)
-        if has_bus and has_rail:
-            return 0
+    existing = repo.find_nearby_stops(lat=lat, lng=lng, radius_m=min(radius_m, 1400), limit=20)
+    existing_bus_count = sum(
+        1
+        for s, _ in existing
+        if s.operator_code not in {"WR", "CR", "HR", "TH", "RAIL", "IR", "METRO", "MONO"}
+    )
+    if len(existing) >= 15 and existing_bus_count >= 10:
+        return 0
 
     area_key = (round(lat / 0.045), round(lng / 0.045))
     if area_key in _FETCHED_AREA_KEYS:
@@ -199,12 +196,26 @@ async def ensure_india_osm_transit(
 
     query_radius = max(radius_m, 3000)
     rail_radius = max(radius_m, 6000)
-    overpass_ql = (
+    rel_radius = min(query_radius, 1800)
+    overpass_full_ql = (
         f"[out:json][timeout:6];"
         f"("
         f'node["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
         f'nwr["amenity"="bus_station"](around:{max(query_radius, 3500)},{lat},{lng});'
-        f'node["public_transport"="platform"](around:{min(query_radius, 2500)},{lat},{lng});'
+        f'node["public_transport"~"platform|stop_position"](around:{min(query_radius, 2500)},{lat},{lng});'
+        f'node["railway"~"station|halt"](around:{rail_radius},{lat},{lng});'
+        f'node["station"="subway"](around:{min(rail_radius, 5000)},{lat},{lng});'
+        f'relation["route"="bus"](around:{rel_radius},{lat},{lng});'
+        f");"
+        f"(._;>;);"
+        f"out center 380;"
+    )
+    overpass_fast_ql = (
+        f"[out:json][timeout:6];"
+        f"("
+        f'node["highway"="bus_stop"](around:{query_radius},{lat},{lng});'
+        f'nwr["amenity"="bus_station"](around:{max(query_radius, 3500)},{lat},{lng});'
+        f'node["public_transport"~"platform|stop_position"](around:{min(query_radius, 2500)},{lat},{lng});'
         f'node["railway"~"station|halt"](around:{rail_radius},{lat},{lng});'
         f'node["station"="subway"](around:{min(rail_radius, 5000)},{lat},{lng});'
         f");"
@@ -218,12 +229,13 @@ async def ensure_india_osm_transit(
 
     elements: list[dict] | None = None
     async with httpx.AsyncClient(
-        timeout=4.5,
+        timeout=5.0,
         headers={"User-Agent": "Findit-India-Transit/0.2"},
     ) as client:
-        for url in mirrors[:3]:
+        for idx, url in enumerate(mirrors[:3]):
+            ql = overpass_full_ql if idx == 0 else overpass_fast_ql
             try:
-                resp = await client.post(url, data={"data": overpass_ql})
+                resp = await client.post(url, data={"data": ql})
                 resp.raise_for_status()
                 payload = resp.json()
                 elements = payload.get("elements", [])
@@ -354,8 +366,11 @@ async def ensure_india_osm_transit(
             continue
         stop_ids: list[str] = []
         for member in el.get("members", []):
-            if member.get("type") == "node" and int(member.get("ref", -1)) in osm_nodes:
-                s = osm_nodes[int(member["ref"])]
+            m_type = member.get("type")
+            m_ref = int(member.get("ref", -1))
+            lookup_key = m_ref if m_type == "node" else (-m_ref if m_type == "way" else None)
+            if lookup_key is not None and lookup_key in osm_nodes:
+                s = osm_nodes[lookup_key]
                 if not stop_ids or stop_ids[-1] != s.id:
                     stop_ids.append(s.id)
         if len(stop_ids) < 2:

@@ -45,16 +45,25 @@ class LocationService:
                 for stop, dist in raw_candidates
                 if matches_travel_mode(stop.operator_code, mode_norm)
             ][:limit]
+            if mode_norm == "city_bus" and len(selected) < 2:
+                bus_fallback = [
+                    (stop, dist)
+                    for stop, dist in raw_candidates
+                    if matches_travel_mode(stop.operator_code, "bus")
+                ][:limit]
+                if len(bus_fallback) > len(selected):
+                    selected = bus_fallback
             for expand_r in (5500, 15000):
                 if selected or search_radius >= expand_r:
                     break
                 wider_candidates = self.repo.find_nearby_stops(
                     lat=lat, lng=lng, radius_m=expand_r, limit=320
                 )
+                effective_mode = "bus" if mode_norm == "city_bus" else mode_norm
                 selected = [
                     (stop, dist)
                     for stop, dist in wider_candidates
-                    if matches_travel_mode(stop.operator_code, mode_norm)
+                    if matches_travel_mode(stop.operator_code, effective_mode)
                 ][:limit]
         else:
             primary = [(s, d) for s, d in raw_candidates if d <= radius_m]
@@ -138,7 +147,7 @@ class LocationService:
             for s in res.stops
             if transit_mode_for_operator(s.operator_code) in {"bus", "city_bus", "express_bus"}
         )
-        if len(res.stops) < 6 or (mode_norm in {"all", "bus", "city_bus"} and bus_count < 3):
+        if len(res.stops) < 10 or (mode_norm in {"all", "bus", "city_bus"} and bus_count < 6):
             added = await ensure_india_osm_transit(
                 self.repo, lat=lat, lng=lng, radius_m=max(radius_m, 2800)
             )

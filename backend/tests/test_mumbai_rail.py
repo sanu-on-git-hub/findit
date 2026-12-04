@@ -908,3 +908,77 @@ def test_overpass_mirror_failover_unnamed_way_and_all_india_expansion(monkeypatc
     assert akola_added == 2
     akola_nearby = loc.get_nearby_stops(lat=20.7002, lng=77.0082, radius_m=2000, limit=5, mode="bus")
     assert any("Akola" in s.name for s in akola_nearby.stops)
+
+    # 5. OSM relation["route"="bus"] links stops across origin -> destination cleanly
+    class _RelationClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, url: str, *args, **kwargs):
+            return _FakeResp(
+                {
+                    "elements": [
+                        {
+                            "type": "node",
+                            "id": 661001,
+                            "lat": 21.1450,
+                            "lon": 79.0820,
+                            "tags": {"name": "Nearest Local Lane Stop", "highway": "bus_stop"},
+                        },
+                        {
+                            "type": "node",
+                            "id": 661002,
+                            "lat": 21.1580,
+                            "lon": 79.0950,
+                            "tags": {"name": "Market Crossing Stop", "highway": "bus_stop"},
+                        },
+                        {
+                            "type": "node",
+                            "id": 661003,
+                            "lat": 21.1750,
+                            "lon": 79.1120,
+                            "tags": {"name": "IT Park Destination Gate", "highway": "bus_stop"},
+                        },
+                        {
+                            "type": "relation",
+                            "id": 662001,
+                            "tags": {"route": "bus", "ref": "42A", "name": "City Bus 42A"},
+                            "members": [
+                                {"type": "node", "ref": 661001},
+                                {"type": "node", "ref": 661002},
+                                {"type": "node", "ref": 661003},
+                            ],
+                        },
+                    ]
+                }
+            )
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    india_osm_service._FAILED_AREA_RETRY_AT.clear()
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _RelationClient)
+    rel_added = _drive_mock_coro(
+        india_osm_service.ensure_india_osm_transit(repo, lat=21.1450, lng=79.0820, radius_m=1500)
+    )
+    assert rel_added == 3
+
+    rel_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=21.1452, lng=79.0821),
+            destination=NamedCoordinate(lat=21.1749, lng=79.1119, name="IT Park"),
+            travel_mode="city_bus",
+        ),
+        now_utc=now_live,
+    )
+    assert rel_plan.one_way_options
+    assert any(
+        leg.route_number == "42A"
+        for opt in rel_plan.one_way_options
+        for leg in opt.legs
+        if leg.type == "bus"
+    )

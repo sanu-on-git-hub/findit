@@ -32,9 +32,9 @@ from app.services.mumbai_rail_service import (
     matches_travel_mode,
 )
 
-TRANSFER_WALK_MAX_M = 500
+TRANSFER_WALK_MAX_M = 850
 TRANSFER_BUFFER_MIN = 4
-FALLBACK_WALK_RADIUS_M = 1800
+FALLBACK_WALK_RADIUS_M = 2800
 
 
 class RouteEngine:
@@ -1038,8 +1038,14 @@ class RouteEngine:
             return [opt], [], note
         if travel_mode == "city_bus":
             opt = _make("bus_city", "recommended")
-            note = f"City Bus corridor estimate to {dest_label} (~{road_km:.0f} km)."
-            return [opt], [], note
+            alt_opt = _make(
+                "bus_city",
+                "fastest",
+                custom_route_number="AC-EXP",
+                custom_title=f"{op_code if 'op_code' in locals() else _infer_city_operator(b_stop.lat, b_stop.lng)[0]} AC Express ({b_stop.name} → {a_stop.name})",
+            )
+            note = f"City Bus corridor from {b_stop.name} to {dest_label} (~{road_km:.0f} km)."
+            return [opt, alt_opt], [], note
         if travel_mode == "train":
             primary = _make("rail_express" if is_intercity else "rail_local", "recommended")
             secondary = _make("rail_local" if is_intercity else "metro", "alternative")
@@ -1047,8 +1053,13 @@ class RouteEngine:
             return [primary], [secondary], note
         if travel_mode == "bus":
             primary = _make("bus_express" if is_intercity else "bus_city", "recommended")
-            note = f"Pan-India Bus corridor to {dest_label} (~{road_km:.0f} km)."
-            return ([], [primary], note) if is_intercity else ([primary], [], note)
+            secondary = _make(
+                "bus_express" if is_intercity else "bus_city",
+                "fastest" if not is_intercity else "alternative",
+                custom_route_number="AC-VOLVO" if is_intercity else "AC-EXP",
+            )
+            note = f"Pan-India Bus corridor from {b_stop.name} to {dest_label} (~{road_km:.0f} km)."
+            return ([], [primary, secondary], note) if is_intercity else ([primary, secondary], [], note)
 
         # travel_mode == "all"
         if is_intercity:
@@ -1250,12 +1261,12 @@ class RouteEngine:
             dest_label,
             now,
         )
-        if not raw_direct and request.max_walk_m < 2200:
+        if not raw_direct and request.max_walk_m < 2500:
             wide_origin = self.repo.find_nearby_stops(
-                request.origin.lat, request.origin.lng, radius_m=2200, limit=300
+                request.origin.lat, request.origin.lng, radius_m=2500, limit=300
             )
             wide_dest = self.repo.find_nearby_stops(
-                request.destination.lat, request.destination.lng, radius_m=2200, limit=300
+                request.destination.lat, request.destination.lng, radius_m=2500, limit=300
             )
             wide_o_map = {s.id: d for s, d in wide_origin}
             wide_d_map = {s.id: d for s, d in wide_dest}
@@ -1279,7 +1290,7 @@ class RouteEngine:
                 dest_label,
                 now,
             )
-            if raw_direct:
+            if wide_o_map and wide_d_map:
                 origin_dist_map, dest_dist_map = wide_o_map, wide_d_map
                 origin_route_ids, dest_route_ids = wide_o_routes, wide_d_routes
 
