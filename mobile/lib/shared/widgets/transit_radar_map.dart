@@ -1,28 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' as ll;
 import 'package:tracker/core/theme/app_theme.dart';
 import 'package:tracker/shared/models/transit_models.dart';
-
-class _RadarPin {
-  final String id;
-  final String label;
-  final String operatorCode;
-  final String subtitle;
-  final Offset normalizedOffset; // -1..1 relative to center
-  final double distanceM;
-  final NearbyStop? nearbyStop;
-
-  const _RadarPin({
-    required this.id,
-    required this.label,
-    required this.operatorCode,
-    required this.subtitle,
-    required this.normalizedOffset,
-    required this.distanceM,
-    this.nearbyStop,
-  });
-}
 
 class TransitRadarMap extends StatefulWidget {
   final double centerLat;
@@ -73,56 +55,138 @@ class TransitRadarMap extends StatefulWidget {
 }
 
 class _TransitRadarMapState extends State<TransitRadarMap> {
+  final MapController _mapCtrl = MapController();
   NearbyStop? _selectedStop;
+  bool _followVehicle = false;
 
-  static Offset _metersDelta(
-      double refLat, double refLng, double lat, double lng) {
-    final cosLat = math.cos(refLat * math.pi / 180.0);
-    final dx = (lng - refLng) * 111320.0 * cosLat;
-    final dy = -(lat - refLat) * 111320.0; // north is negative Y on canvas
-    return Offset(dx, dy);
+  @override
+  void dispose() {
+    _mapCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant TransitRadarMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final isCorridor = widget.corridorStops.isNotEmpty;
+    if (!isCorridor) {
+      final moved = (oldWidget.centerLat - widget.centerLat).abs() > 0.001 ||
+          (oldWidget.centerLng - widget.centerLng).abs() > 0.001;
+      if (moved) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          try {
+            _mapCtrl.move(ll.LatLng(widget.centerLat, widget.centerLng), 14.5);
+          } catch (_) {}
+        });
+      }
+    } else if (_followVehicle &&
+        (oldWidget.activeStopIndex != widget.activeStopIndex ||
+            (oldWidget.segmentFraction - widget.segmentFraction).abs() > 0.05)) {
+      final veh = _currentVehicleLatLng();
+      if (veh != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          try {
+            _mapCtrl.move(veh, _mapCtrl.camera.zoom);
+          } catch (_) {}
+        });
+      }
+    }
+  }
+
+  ll.LatLng? _currentVehicleLatLng() {
+    final stops = widget.corridorStops;
+    if (stops.isEmpty) return null;
+    final currIdx = widget.activeStopIndex.clamp(0, stops.length - 1);
+    final nextIdx = math.min(currIdx + 1, stops.length - 1);
+    final lat = stops[currIdx].lat +
+        (stops[nextIdx].lat - stops[currIdx].lat) * widget.segmentFraction;
+    final lng = stops[currIdx].lng +
+        (stops[nextIdx].lng - stops[currIdx].lng) * widget.segmentFraction;
+    return ll.LatLng(lat, lng);
   }
 
   @override
   Widget build(BuildContext context) {
-    final isCorridor = widget.corridorStops.isNotEmpty;
-    if (isCorridor) {
+    if (widget.corridorStops.isNotEmpty) {
       return _buildCorridorMap();
     }
-    return _buildNearbyRadarMap();
+    return _buildNearbyStreetMap();
   }
 
-  Widget _buildNearbyRadarMap() {
+  Widget _buildStopPin(String operatorCode, {bool selected = false}) {
+    final color = AppTheme.operatorColor(operatorCode);
+    final isRail = TransitModes.isRail(operatorCode);
+    final icon = TransitModes.isMetro(operatorCode)
+        ? Icons.subway_rounded
+        : TransitModes.isMono(operatorCode)
+            ? Icons.tram_rounded
+            : isRail
+                ? Icons.directions_railway_rounded
+                : TransitModes.isExpressBus(operatorCode)
+                    ? Icons.airport_shuttle_rounded
+                    : Icons.directions_bus_rounded;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: color,
+        shape: isRail ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: isRail ? BorderRadius.circular(9) : null,
+        border: Border.all(
+          color: selected ? AppColors.textPrimary : Colors.white,
+          width: selected ? 2.5 : 1.8,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black26,
+            blurRadius: 4,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Icon(icon, size: 15, color: Colors.white),
+    );
+  }
+
+  Widget _buildUserGpsMarker() {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF2563EB),
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white, width: 2.5),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF2563EB).withValues(alpha: 0.4),
+            blurRadius: 10,
+            spreadRadius: 4,
+          ),
+        ],
+      ),
+      child: const Icon(
+        Icons.my_location_rounded,
+        size: 13,
+        color: Colors.white,
+      ),
+    );
+  }
+
+  Widget _buildNearbyStreetMap() {
+    final center = ll.LatLng(widget.centerLat, widget.centerLng);
     final maxDistM = math.max(
       widget.radiusM.toDouble(),
       widget.nearbyStops.fold<double>(
-        600.0,
-        (prev, s) => math.max(prev, s.walkingDistanceM.toDouble() * 1.1),
+        500.0,
+        (prev, s) => math.max(prev, s.walkingDistanceM.toDouble()),
       ),
     );
-
-    final pins = <_RadarPin>[];
-    for (final stop in widget.nearbyStops) {
-      final delta = _metersDelta(
-          widget.centerLat, widget.centerLng, stop.lat, stop.lng);
-      final nx = (delta.dx / maxDistM).clamp(-0.9, 0.9);
-      final ny = (delta.dy / maxDistM).clamp(-0.9, 0.9);
-      pins.add(
-        _RadarPin(
-          id: stop.stopId,
-          label: stop.name,
-          operatorCode: stop.operatorCode,
-          subtitle:
-              '${stop.operatorCode} • ${stop.walkingDistanceM} m (${stop.walkingDurationMin} min walk)',
-          normalizedOffset: Offset(nx, ny),
-          distanceM: stop.walkingDistanceM.toDouble(),
-          nearbyStop: stop,
-        ),
-      );
-    }
-
     final activePinStop = _selectedStop ??
         (widget.nearbyStops.isNotEmpty ? widget.nearbyStops.first : null);
+    final initialZoom = maxDistM <= 1200
+        ? 15.2
+        : maxDistM <= 2600
+            ? 14.2
+            : 13.0;
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -134,12 +198,12 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
             color: AppColors.background,
             child: Row(
               children: [
-                const Icon(Icons.radar_rounded,
+                const Icon(Icons.map_rounded,
                     size: 18, color: AppColors.primary),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
-                    'Live Nearby Radar Map',
+                    'Live Nearby Street Map (OSM)',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -155,112 +219,97 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
             ),
           ),
           SizedBox(
-            height: 210,
+            height: 235,
             width: double.infinity,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final w = constraints.maxWidth;
-                final h = constraints.maxHeight;
-                final cx = w / 2;
-                final cy = h / 2;
-                final r = math.min(w, h) * 0.43;
-
-                return Stack(
+            child: Stack(
+              children: [
+                FlutterMap(
+                  mapController: _mapCtrl,
+                  options: MapOptions(
+                    initialCenter: center,
+                    initialZoom: initialZoom,
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                    ),
+                  ),
                   children: [
-                    CustomPaint(
-                      size: Size(w, h),
-                      painter: _RadarGridPainter(),
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.example.tracker',
                     ),
-                    // Center "YOU" GPS marker
-                    Positioned(
-                      left: cx - 14,
-                      top: cy - 14,
-                      child: Tooltip(
-                        message: widget.centerLabel,
-                        child: Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF2563EB),
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 2.5),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(0xFF2563EB)
-                                    .withValues(alpha: 0.35),
-                                blurRadius: 10,
-                                spreadRadius: 4,
-                              ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.my_location_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
+                    CircleLayer(
+                      circles: [
+                        CircleMarker(
+                          point: center,
+                          radius: widget.radiusM.toDouble(),
+                          useRadiusInMeter: true,
+                          color:
+                              const Color(0xFF2563EB).withValues(alpha: 0.08),
+                          borderColor:
+                              const Color(0xFF2563EB).withValues(alpha: 0.35),
+                          borderStrokeWidth: 1.5,
                         ),
-                      ),
+                      ],
                     ),
-                    for (final pin in pins)
-                      Positioned(
-                        left: cx + pin.normalizedOffset.dx * r - 15,
-                        top: cy + pin.normalizedOffset.dy * r - 15,
-                        child: GestureDetector(
-                          onTap: () {
-                            setState(() => _selectedStop = pin.nearbyStop);
-                          },
-                          child: Tooltip(
-                            message: pin.subtitle,
-                            child: Container(
-                              width: 32,
-                              height: 32,
-                              decoration: BoxDecoration(
-                                color: AppTheme.operatorColor(pin.operatorCode),
-                                // Rounded-square track pin for Train/Metro/Mono vs round pin for Bus
-                                shape: TransitModes.isRail(pin.operatorCode)
-                                    ? BoxShape.rectangle
-                                    : BoxShape.circle,
-                                borderRadius:
-                                    TransitModes.isRail(pin.operatorCode)
-                                        ? BorderRadius.circular(9)
-                                        : null,
-                                border: Border.all(
-                                  color: activePinStop?.stopId == pin.id
-                                      ? AppColors.textPrimary
-                                      : Colors.white,
-                                  width: activePinStop?.stopId == pin.id
-                                      ? 2.5
-                                      : 1.8,
+                    MarkerLayer(
+                      markers: [
+                        for (final stop in widget.nearbyStops)
+                          Marker(
+                            point: ll.LatLng(stop.lat, stop.lng),
+                            width: 32,
+                            height: 32,
+                            child: GestureDetector(
+                              onTap: () {
+                                setState(() => _selectedStop = stop);
+                              },
+                              child: Tooltip(
+                                message:
+                                    '${stop.operatorCode} • ${stop.name} (${stop.walkingDistanceM} m)',
+                                child: _buildStopPin(
+                                  stop.operatorCode,
+                                  selected:
+                                      activePinStop?.stopId == stop.stopId,
                                 ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Colors.black26,
-                                    blurRadius: 4,
-                                    offset: Offset(0, 1),
-                                  ),
-                                ],
-                              ),
-                              child: Icon(
-                                TransitModes.isMetro(pin.operatorCode)
-                                    ? Icons.subway_rounded
-                                    : TransitModes.isMono(pin.operatorCode)
-                                        ? Icons.tram_rounded
-                                        : TransitModes.isRail(pin.operatorCode)
-                                            ? Icons.directions_railway_rounded
-                                            : TransitModes.isExpressBus(
-                                                    pin.operatorCode)
-                                                ? Icons.airport_shuttle_rounded
-                                                : Icons.directions_bus_rounded,
-                                size: 16,
-                                color: Colors.white,
                               ),
                             ),
                           ),
+                        Marker(
+                          point: center,
+                          width: 28,
+                          height: 28,
+                          child: Tooltip(
+                            message: widget.centerLabel,
+                            child: _buildUserGpsMarker(),
+                          ),
                         ),
-                      ),
+                      ],
+                    ),
                   ],
-                );
-              },
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Material(
+                    elevation: 3,
+                    shape: const CircleBorder(),
+                    color: Colors.white,
+                    child: IconButton(
+                      tooltip: 'Center on my GPS location',
+                      icon: const Icon(
+                        Icons.my_location_rounded,
+                        size: 19,
+                        color: Color(0xFF2563EB),
+                      ),
+                      onPressed: () {
+                        try {
+                          _mapCtrl.move(center, initialZoom);
+                        } catch (_) {}
+                      },
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(
@@ -313,41 +362,41 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
 
   Widget _buildCorridorMap() {
     final stops = widget.corridorStops;
-    double minLat = stops.first.lat;
-    double maxLat = stops.first.lat;
-    double minLng = stops.first.lng;
-    double maxLng = stops.first.lng;
-    for (final s in stops) {
-      minLat = math.min(minLat, s.lat);
-      maxLat = math.max(maxLat, s.lat);
-      minLng = math.min(minLng, s.lng);
-      maxLng = math.max(maxLng, s.lng);
-    }
-    if (widget.userLat != null && widget.userLng != null) {
-      minLat = math.min(minLat, widget.userLat!);
-      maxLat = math.max(maxLat, widget.userLat!);
-      minLng = math.min(minLng, widget.userLng!);
-      maxLng = math.max(maxLng, widget.userLng!);
-    }
-    final latSpan = math.max(0.006, maxLat - minLat);
-    final lngSpan = math.max(0.006, maxLng - minLng);
-
-    Offset toCanvas(double lat, double lng, double w, double h) {
-      const pad = 22.0;
-      final nx = (lng - minLng) / lngSpan;
-      final ny = 1.0 - ((lat - minLat) / latSpan);
-      return Offset(
-        pad + nx * (w - pad * 2),
-        pad + ny * (h - pad * 2),
-      );
-    }
-
+    final stopPoints = [for (final s in stops) ll.LatLng(s.lat, s.lng)];
     final currIdx = widget.activeStopIndex.clamp(0, stops.length - 1);
-    final nextIdx = math.min(currIdx + 1, stops.length - 1);
-    final vehLat = stops[currIdx].lat +
-        (stops[nextIdx].lat - stops[currIdx].lat) * widget.segmentFraction;
-    final vehLng = stops[currIdx].lng +
-        (stops[nextIdx].lng - stops[currIdx].lng) * widget.segmentFraction;
+    final vehPoint = _currentVehicleLatLng() ?? stopPoints.first;
+    final donePoints = <ll.LatLng>[
+      for (int i = 0; i <= currIdx; i++) stopPoints[i],
+      vehPoint,
+    ];
+
+    final allBoundsPoints = <ll.LatLng>[
+      ...stopPoints,
+      if (widget.userLat != null && widget.userLng != null)
+        ll.LatLng(widget.userLat!, widget.userLng!),
+    ];
+    final hasSpan = allBoundsPoints.length >= 2 &&
+        allBoundsPoints.any((p) =>
+            (p.latitude - allBoundsPoints.first.latitude).abs() > 1e-4 ||
+            (p.longitude - allBoundsPoints.first.longitude).abs() > 1e-4);
+
+    final options = hasSpan
+        ? MapOptions(
+            initialCameraFit: CameraFit.bounds(
+              bounds: LatLngBounds.fromPoints(allBoundsPoints),
+              padding: const EdgeInsets.all(34),
+            ),
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+            ),
+          )
+        : MapOptions(
+            initialCenter: vehPoint,
+            initialZoom: 15.0,
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+            ),
+          );
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -370,8 +419,8 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
                 Expanded(
                   child: Text(
                     widget.isRail
-                        ? 'Live Moving Train Corridor Map'
-                        : 'Live Moving Bus Corridor Map',
+                        ? 'Live Moving Train Map (OSM)'
+                        : 'Live Moving Bus Map (OSM)',
                     style: const TextStyle(
                         fontSize: 13.5, fontWeight: FontWeight.w800),
                   ),
@@ -396,31 +445,161 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
             ),
           ),
           SizedBox(
-            height: 165,
+            height: 205,
             width: double.infinity,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final w = constraints.maxWidth;
-                final h = constraints.maxHeight;
-                final pts = [
-                  for (final s in stops) toCanvas(s.lat, s.lng, w, h),
-                ];
-                final vehPt = toCanvas(vehLat, vehLng, w, h);
-                final userPt =
-                    (widget.userLat != null && widget.userLng != null)
-                        ? toCanvas(widget.userLat!, widget.userLng!, w, h)
-                        : null;
-
-                return CustomPaint(
-                  size: Size(w, h),
-                  painter: _CorridorMapPainter(
-                    stopPoints: pts,
-                    activeStopIndex: currIdx,
-                    vehiclePoint: vehPt,
-                    userGpsPoint: userPt,
+            child: Stack(
+              children: [
+                FlutterMap(
+                  mapController: _mapCtrl,
+                  options: options,
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.example.tracker',
+                    ),
+                    if (stopPoints.length >= 2)
+                      PolylineLayer(
+                        polylines: [
+                          Polyline(
+                            points: stopPoints,
+                            strokeWidth: 4.5,
+                            color: const Color(0xFF94A3B8),
+                          ),
+                          Polyline(
+                            points: donePoints,
+                            strokeWidth: 5.0,
+                            color: AppColors.liveGreen,
+                          ),
+                        ],
+                      ),
+                    MarkerLayer(
+                      markers: [
+                        for (int i = 0; i < stops.length; i++)
+                          Marker(
+                            point: stopPoints[i],
+                            width: i == stops.length - 1 ? 22 : 14,
+                            height: i == stops.length - 1 ? 22 : 14,
+                            child: Tooltip(
+                              message: stops[i].name,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: i == stops.length - 1
+                                      ? AppColors.primary
+                                      : (i <= currIdx
+                                          ? AppColors.liveGreen
+                                          : Colors.white),
+                                  border: Border.all(
+                                    color: i == stops.length - 1
+                                        ? AppColors.primaryDark
+                                        : AppColors.textSecondary,
+                                    width: 1.8,
+                                  ),
+                                ),
+                                child: i == stops.length - 1
+                                    ? const Icon(Icons.flag_rounded,
+                                        size: 11, color: Colors.white)
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        if (widget.userLat != null && widget.userLng != null)
+                          Marker(
+                            point: ll.LatLng(widget.userLat!, widget.userLng!),
+                            width: 20,
+                            height: 20,
+                            child: _buildUserGpsMarker(),
+                          ),
+                        Marker(
+                          point: vehPoint,
+                          width: 34,
+                          height: 34,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryDark,
+                              shape: BoxShape.circle,
+                              border:
+                                  Border.all(color: Colors.white, width: 2.2),
+                              boxShadow: [
+                                BoxShadow(
+                                  color:
+                                      AppColors.primary.withValues(alpha: 0.45),
+                                  blurRadius: 10,
+                                  spreadRadius: 3,
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              widget.isRail
+                                  ? Icons.train_rounded
+                                  : Icons.directions_bus_filled_rounded,
+                              size: 17,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Material(
+                    elevation: 3,
+                    borderRadius: BorderRadius.circular(20),
+                    color: Colors.white,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () {
+                        setState(() => _followVehicle = !_followVehicle);
+                        try {
+                          if (_followVehicle) {
+                            _mapCtrl.move(vehPoint, 15.0);
+                          } else if (hasSpan) {
+                            _mapCtrl.fitCamera(
+                              CameraFit.bounds(
+                                bounds: LatLngBounds.fromPoints(allBoundsPoints),
+                                padding: const EdgeInsets.all(34),
+                              ),
+                            );
+                          }
+                        } catch (_) {}
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _followVehicle
+                                  ? Icons.gps_fixed_rounded
+                                  : Icons.fit_screen_rounded,
+                              size: 15,
+                              color: AppColors.primaryDark,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _followVehicle
+                                  ? 'Following'
+                                  : (widget.isRail
+                                      ? 'Follow Train'
+                                      : 'Follow Bus'),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                );
-              },
+                ),
+              ],
             ),
           ),
         ],
@@ -453,144 +632,4 @@ class _LegendDot extends StatelessWidget {
       ],
     );
   }
-}
-
-class _RadarGridPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bgPaint = Paint()..color = const Color(0xFFF8FAFC);
-    canvas.drawRect(Offset.zero & size, bgPaint);
-
-    final center = Offset(size.width / 2, size.height / 2);
-    final maxR = math.min(size.width, size.height) * 0.43;
-
-    final ringPaint = Paint()
-      ..color = const Color(0xFFE2E8F0)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
-
-    for (final factor in [0.35, 0.68, 1.0]) {
-      canvas.drawCircle(center, maxR * factor, ringPaint);
-    }
-
-    canvas.drawLine(
-      Offset(center.dx - maxR, center.dy),
-      Offset(center.dx + maxR, center.dy),
-      ringPaint,
-    );
-    canvas.drawLine(
-      Offset(center.dx, center.dy - maxR),
-      Offset(center.dx, center.dy + maxR),
-      ringPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _CorridorMapPainter extends CustomPainter {
-  final List<Offset> stopPoints;
-  final int activeStopIndex;
-  final Offset vehiclePoint;
-  final Offset? userGpsPoint;
-
-  _CorridorMapPainter({
-    required this.stopPoints,
-    required this.activeStopIndex,
-    required this.vehiclePoint,
-    this.userGpsPoint,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFFF8FAFC),
-    );
-
-    if (stopPoints.length >= 2) {
-      final fullPath = Path()..moveTo(stopPoints.first.dx, stopPoints.first.dy);
-      for (int i = 1; i < stopPoints.length; i++) {
-        fullPath.lineTo(stopPoints[i].dx, stopPoints[i].dy);
-      }
-      canvas.drawPath(
-        fullPath,
-        Paint()
-          ..color = const Color(0xFFCBD5E1)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 4
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
-
-      final donePath = Path()..moveTo(stopPoints.first.dx, stopPoints.first.dy);
-      for (int i = 1; i <= activeStopIndex && i < stopPoints.length; i++) {
-        donePath.lineTo(stopPoints[i].dx, stopPoints[i].dy);
-      }
-      donePath.lineTo(vehiclePoint.dx, vehiclePoint.dy);
-      canvas.drawPath(
-        donePath,
-        Paint()
-          ..color = AppColors.liveGreen
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 4.5
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
-    }
-
-    for (int i = 0; i < stopPoints.length; i++) {
-      final isPassed = i <= activeStopIndex;
-      final isEnd = i == stopPoints.length - 1;
-      canvas.drawCircle(
-        stopPoints[i],
-        isEnd ? 6.5 : 4.2,
-        Paint()
-          ..color = isEnd
-              ? AppColors.primary
-              : (isPassed ? AppColors.liveGreen : Colors.white),
-      );
-      canvas.drawCircle(
-        stopPoints[i],
-        isEnd ? 6.5 : 4.2,
-        Paint()
-          ..color = isEnd ? AppColors.primaryDark : AppColors.textSecondary
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6,
-      );
-    }
-
-    if (userGpsPoint != null) {
-      canvas.drawCircle(
-        userGpsPoint!,
-        9,
-        Paint()..color = const Color(0xFF2563EB).withValues(alpha: 0.2),
-      );
-      canvas.drawCircle(
-        userGpsPoint!,
-        4.8,
-        Paint()..color = const Color(0xFF2563EB),
-      );
-    }
-
-    canvas.drawCircle(
-      vehiclePoint,
-      10,
-      Paint()..color = AppColors.primary.withValues(alpha: 0.25),
-    );
-    canvas.drawCircle(
-      vehiclePoint,
-      6.5,
-      Paint()..color = AppColors.primaryDark,
-    );
-    canvas.drawCircle(
-      vehiclePoint,
-      3.0,
-      Paint()..color = Colors.white,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CorridorMapPainter oldDelegate) => true;
 }
