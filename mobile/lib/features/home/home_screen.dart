@@ -16,16 +16,20 @@ class NearbyStopsQuery {
 
   const NearbyStopsQuery({required this.point, required this.mode});
 
+  int get _latBucket => (point.lat * 400).round();
+  int get _lngBucket => (point.lng * 400).round();
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is NearbyStopsQuery &&
           runtimeType == other.runtimeType &&
-          point == other.point &&
+          _latBucket == other._latBucket &&
+          _lngBucket == other._lngBucket &&
           mode == other.mode;
 
   @override
-  int get hashCode => Object.hash(point, mode);
+  int get hashCode => Object.hash(_latBucket, _lngBucket, mode);
 }
 
 final homeNearbyStopsProvider =

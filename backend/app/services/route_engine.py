@@ -266,11 +266,12 @@ class RouteEngine:
             dist_km = estimate_route_distance_km(coords)
             _, fare_note = estimate_bus_fare_inr(route.operator_code, route.route_number, dist_km)
 
-            include_wait = bus_leg.eta_minutes <= 30 and bus_leg.ride_duration_min <= 90
+            effective_ride = bus_leg.ride_duration_min + bus_leg.traffic_delay_min
+            include_wait = bus_leg.eta_minutes <= 45
             total_dur = (
-                walk1_min + bus_leg.eta_minutes + bus_leg.ride_duration_min + walk2_min
+                walk1_min + bus_leg.eta_minutes + effective_ride + walk2_min
                 if include_wait
-                else walk1_min + bus_leg.ride_duration_min + walk2_min
+                else walk1_min + effective_ride + walk2_min
             )
             total_walk = walk1_m + walk2_m
             legs = []
@@ -296,7 +297,7 @@ class RouteEngine:
                 )
 
             dep_dt = now + timedelta(minutes=bus_leg.eta_minutes)
-            arr_dt = dep_dt + timedelta(minutes=bus_leg.ride_duration_min)
+            arr_dt = dep_dt + timedelta(minutes=effective_ride)
             dep_ist = dep_dt.astimezone(IST)
             arr_ist = arr_dt.astimezone(IST)
             day_diff = (arr_ist.date() - dep_ist.date()).days
@@ -379,17 +380,18 @@ class RouteEngine:
                         f_eta += 1440
                 except Exception:
                     continue
+                effective_f_ride = bus_leg.ride_duration_min + bus_leg.traffic_delay_min
                 f_dep_dt = now + timedelta(minutes=f_eta)
-                f_arr_dt = f_dep_dt + timedelta(minutes=bus_leg.ride_duration_min)
+                f_arr_dt = f_dep_dt + timedelta(minutes=effective_f_ride)
                 f_dep_ist = f_dep_dt.astimezone(IST)
                 f_arr_ist = f_arr_dt.astimezone(IST)
                 f_day_diff = (f_arr_ist.date() - f_dep_ist.date()).days
                 f_arr_clock = f_arr_ist.strftime("%H:%M") + (f" (+{f_day_diff}d)" if f_day_diff > 0 else "")
-                include_w = f_eta <= 30 and bus_leg.ride_duration_min <= 90
+                include_w = f_eta <= 45
                 f_dur = (
-                    walk_total_min + f_eta + bus_leg.ride_duration_min
+                    walk_total_min + f_eta + effective_f_ride
                     if include_w
-                    else walk_total_min + bus_leg.ride_duration_min
+                    else walk_total_min + effective_f_ride
                 )
                 f_leg = bus_leg.model_copy(update={"eta_minutes": f_eta, "tracking_source": "scheduled"})
                 f_legs = [f_leg if isinstance(l, BusLegOut) else l for l in opt.legs]
@@ -874,7 +876,7 @@ class RouteEngine:
                 )
             )
 
-        include_wait = eta_wait <= 30 and ride_min <= 90
+        include_wait = eta_wait <= 45
         total_dur = (
             walk1_min + eta_wait + ride_min + walk2_min
             if include_wait

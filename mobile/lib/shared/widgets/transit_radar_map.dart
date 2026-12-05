@@ -35,6 +35,7 @@ class TransitRadarMap extends StatefulWidget {
   final double? userLat;
   final double? userLng;
   final int radiusM;
+  final bool isRail;
   final void Function(NearbyStop stop)? onSelectStop;
 
   const TransitRadarMap.nearby({
@@ -49,7 +50,8 @@ class TransitRadarMap extends StatefulWidget {
         activeStopIndex = 0,
         segmentFraction = 0.0,
         userLat = centerLat,
-        userLng = centerLng;
+        userLng = centerLng,
+        isRail = false;
 
   const TransitRadarMap.corridor({
     super.key,
@@ -58,6 +60,7 @@ class TransitRadarMap extends StatefulWidget {
     required this.segmentFraction,
     this.userLat,
     this.userLng,
+    this.isRail = false,
   })  : centerLat = 0,
         centerLng = 0,
         centerLabel = 'Route Map',
@@ -354,13 +357,40 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
           Container(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
             color: AppColors.background,
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.map_rounded, size: 17, color: AppColors.primary),
-                SizedBox(width: 7),
-                Text(
-                  'Live Corridor Route Map',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                Icon(
+                  widget.isRail
+                      ? Icons.directions_railway_rounded
+                      : Icons.directions_bus_rounded,
+                  size: 17,
+                  color: AppColors.primary,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    widget.isRail
+                        ? 'Live Moving Train Corridor Map'
+                        : 'Live Moving Bus Corridor Map',
+                    style: const TextStyle(
+                        fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.liveGreenBg,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: const Text(
+                    'LIVE MOVING',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.liveGreen,
+                    ),
+                  ),
                 ),
               ],
             ),

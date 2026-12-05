@@ -982,3 +982,59 @@ def test_overpass_mirror_failover_unnamed_way_and_all_india_expansion(monkeypatc
         for leg in opt.legs
         if leg.type == "bus"
     )
+
+    # 6. Dynamic locality + Nominatim rail/bus auto-detection when OSM Overpass returns empty
+    from app.schemas.transit import LocationSearchResult
+
+    class _EmptyOverpass:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            return _FakeResp({"elements": []})
+
+        async def get(self, url: str, params: dict | None = None, **kwargs):
+            q = (params or {}).get("q", "")
+            if q == "railway station":
+                return _FakeResp(
+                    [
+                        {
+                            "osm_id": 551009,
+                            "lat": "19.1660",
+                            "lon": "73.0380",
+                            "name": "Local Suburban Railway Station",
+                            "display_name": "Local Suburban Railway Station, Maharashtra",
+                            "type": "station",
+                        }
+                    ]
+                )
+            return _FakeResp([])
+
+    async def _fake_reverse_locality(lat: float, lng: float):
+        return LocationSearchResult(
+            place_id="gps:local",
+            name="Sample Locality, Thane",
+            subtitle="Thane",
+            lat=lat,
+            lng=lng,
+            source="landmark",
+        )
+
+    india_osm_service._FETCHED_AREA_KEYS.clear()
+    india_osm_service._FAILED_AREA_RETRY_AT.clear()
+    monkeypatch.setattr(india_osm_service.settings, "enable_india_osm_overpass", True)
+    monkeypatch.setattr(india_osm_service.settings, "enable_nominatim_geocoding", True)
+    monkeypatch.setattr(india_osm_service.httpx, "AsyncClient", _EmptyOverpass)
+    monkeypatch.setattr(loc, "reverse_geocode", _fake_reverse_locality)
+
+    auto_nearby = _drive_mock_coro(
+        loc.get_nearby_stops_async(lat=19.1642, lng=73.0355, radius_m=1500, limit=10, mode="all")
+    )
+    assert any("Sample Locality Bus Stop" in s.name for s in auto_nearby.stops)
+    assert any("Local Suburban Railway Station" in s.name for s in auto_nearby.stops)

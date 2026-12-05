@@ -42,6 +42,7 @@ class _JourneyNavigationScreenState
   StreamSubscription<Position>? _gpsSub;
   Timer? _simTimer;
   Timer? _livePollTimer;
+  Timer? _liveInterpTimer;
 
   int _activeLegIndex = 0;
   bool _boarded = false;
@@ -100,6 +101,7 @@ class _JourneyNavigationScreenState
     _gpsSub?.cancel();
     _simTimer?.cancel();
     _livePollTimer?.cancel();
+    _liveInterpTimer?.cancel();
     _alarmService.dispose();
     super.dispose();
   }
@@ -139,6 +141,76 @@ class _JourneyNavigationScreenState
       Duration(seconds: _boarded ? 4 : 6),
       (_) => _pollLiveRoute(),
     );
+    _startSmoothMovingTicker();
+  }
+
+  void _startSmoothMovingTicker() {
+    _liveInterpTimer?.cancel();
+    _liveInterpTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted || !_boarded || _simulatingRide) return;
+      final busLeg = _nextBusLeg;
+      if (busLeg == null) return;
+      final stops = _stopsForBusLeg(busLeg);
+      if (stops.length < 2 || _onBusStopIndex >= stops.length - 1) return;
+
+      // Only interpolate smoothly when real GPS hasn't updated in the last 3 seconds.
+      final gpsFresh = _lastOnRouteGpsTime != null &&
+          DateTime.now().difference(_lastOnRouteGpsTime!).inSeconds < 3;
+      if (gpsFresh) return;
+
+      final a = stops[_onBusStopIndex];
+      final b = stops[_onBusStopIndex + 1];
+      final segMeters = math.max(120.0, _distanceMetersBetweenStops(a, b));
+      final mPerSec = (_effectiveBusSpeedKmh * 1000.0) / 3600.0;
+      final deltaFrac = (mPerSec * 2.0) / segMeters;
+      final nextFrac = _segmentFraction + deltaFrac;
+
+      if (nextFrac >= 1.0) {
+        final reachedIdx = _onBusStopIndex + 1;
+        _advanceToStopIndex(busLeg, reachedIdx, movingBetween: false);
+      } else {
+        setState(() {
+          _isMovingBetweenStops = true;
+          _segmentFraction = nextFrac;
+        });
+      }
+    });
+  }
+
+  Map<String, dynamic> _pickBestVehicle(
+    List<dynamic> vehicles,
+    JourneyLeg busLeg,
+  ) {
+    final stops = _stopsForBusLeg(busLeg);
+    Map<String, dynamic> best = vehicles.first as Map<String, dynamic>;
+    double bestScore = double.infinity;
+
+    for (final raw in vehicles) {
+      if (raw is! Map<String, dynamic>) continue;
+      final vLat = (raw['lat'] as num?)?.toDouble();
+      final vLng = (raw['lng'] as num?)?.toDouble();
+      if (_lastGpsPosition != null && vLat != null && vLng != null) {
+        final d = Geolocator.distanceBetween(
+          _lastGpsPosition!.latitude,
+          _lastGpsPosition!.longitude,
+          vLat,
+          vLng,
+        );
+        if (d < bestScore) {
+          bestScore = d;
+          best = raw;
+        }
+      } else if (stops.isNotEmpty) {
+        final currId = raw['current_stop_id'] as String?;
+        final idx = stops.indexWhere((s) => s.stopId == currId);
+        final diff = idx >= 0 ? (idx - _onBusStopIndex).abs().toDouble() : 999.0;
+        if (diff < bestScore) {
+          bestScore = diff;
+          best = raw;
+        }
+      }
+    }
+    return best;
   }
 
   Future<void> _pollLiveRoute() async {
@@ -160,7 +232,7 @@ class _JourneyNavigationScreenState
         _liveTrafficLabel =
             (data['traffic_label'] as String?) ?? _liveTrafficLabel;
         if (vehicles.isNotEmpty) {
-          final v = vehicles.first as Map<String, dynamic>;
+          final v = _pickBestVehicle(vehicles, busLeg);
           _approachingBusEtaMin = v['eta_minutes'] as int?;
           final s = (v['speed_kmh'] as num?)?.toDouble();
           final mode = (v['tracking_mode'] as String?) ?? 'live_schedule_sync';
@@ -419,7 +491,8 @@ class _JourneyNavigationScreenState
     double newFrac = 0.0;
     bool newMoving = false;
 
-    if (nearestStopDist <= 160 &&
+    final double stopArrivalRadiusM = busLeg.isRail ? 260.0 : 160.0;
+    if (nearestStopDist <= stopArrivalRadiusM &&
         (bestSegIdx == nearestStopIdx ? bestT <= 0.15 : true)) {
       newStopIdx = nearestStopIdx;
       newFrac = 0.0;
@@ -448,7 +521,8 @@ class _JourneyNavigationScreenState
             accuracyM != null && accuracyM > 0 ? ' (±${accuracyM.round()} m)' : '';
         _trackingSourceLabel = 'Phone GPS Live$accLabel';
       } else {
-        _trackingSourceLabel = 'Crowd Bus Telemetry';
+        _trackingSourceLabel =
+            'Crowd ${_activeVehicleWord(busLeg)} Telemetry';
       }
 
       if (newStopIdx > _onBusStopIndex ||
@@ -467,7 +541,7 @@ class _JourneyNavigationScreenState
         _smoothedSpeedKmh = _smoothedSpeedKmh > 0
             ? (_smoothedSpeedKmh * 0.65 + speedKmh * 0.35)
             : speedKmh;
-        _updateTrafficFromSpeed(_smoothedSpeedKmh);
+        _updateTrafficFromSpeed(_smoothedSpeedKmh, isRail: busLeg.isRail);
       }
     });
 
@@ -995,6 +1069,7 @@ class _JourneyNavigationScreenState
                 segmentFraction: _segmentFraction,
                 userLat: _lastGpsPosition?.latitude,
                 userLng: _lastGpsPosition?.longitude,
+                isRail: busLeg.isRail,
               ),
               const SizedBox(height: 12),
             ],
@@ -1321,7 +1396,9 @@ class _JourneyNavigationScreenState
                 onPressed: () => _toggleHeavyTrafficSim(busLeg),
                 icon: const Icon(Icons.traffic_rounded, size: 15),
                 label: Text(
-                  _heavyTrafficSim ? 'Heavy Traffic ON' : 'Test Heavy Traffic',
+                  busLeg.isRail
+                      ? (_heavyTrafficSim ? 'Delay Sim ON' : 'Test Delay')
+                      : (_heavyTrafficSim ? 'Heavy Traffic ON' : 'Test Heavy Traffic'),
                   style: const TextStyle(fontSize: 12),
                 ),
               ),
@@ -1589,11 +1666,45 @@ class _JourneyNavigationScreenState
                                       else if (isCurrent &&
                                           !_isMovingBetweenStops)
                                         Text(
-                                          '${_activeVehicleWord(busLeg).toUpperCase()} IS AT THIS ${busLeg.isRail ? 'STATION' : 'STOP'} NOW',
+                                          '${_activeVehicleWord(busLeg).toUpperCase()} IS AT THIS ${busLeg.isRail ? 'STATION' : 'STOP'} NOW • Reached ${timeFmt.format(reachedAt())}',
                                           style: const TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w800,
                                             color: AppColors.liveGreen,
+                                          ),
+                                        )
+                                      else if (isCurrent &&
+                                          _isMovingBetweenStops &&
+                                          idx < stops.length - 1)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 3),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '${_activeVehicleWord(busLeg)} departed ${timeFmt.format(reachedAt())} • Moving ${(_segmentFraction * 100).round()}% to ${stops[idx + 1].name} (${_effectiveBusSpeedKmh.round()} km/h)',
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppColors.primaryDark,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                                child: LinearProgressIndicator(
+                                                  value: _segmentFraction
+                                                      .clamp(0.05, 0.98),
+                                                  minHeight: 4,
+                                                  color: AppColors.primary,
+                                                  backgroundColor:
+                                                      AppColors.primarySoft,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         )
                                       else if (idx == 0 && isPassed)

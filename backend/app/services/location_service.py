@@ -2,7 +2,13 @@ import httpx
 
 from app.core.config import settings
 from app.core.geo import estimate_walk_minutes, haversine_distance_m, is_within_mmr
-from app.repositories.transit_repository import TransitRepository
+from app.repositories.transit_repository import (
+    OperatorRecord,
+    RouteRecord,
+    StopRecord,
+    TransitRepository,
+    deterministic_uuid,
+)
 from app.schemas.common import Coordinate
 from app.schemas.transit import (
     LocationSearchResponse,
@@ -11,7 +17,7 @@ from app.schemas.transit import (
     NearbyStopsResponse,
     RouteSummaryOut,
 )
-from app.services.india_osm_service import ensure_india_osm_transit
+from app.services.india_osm_service import _infer_city_operator, ensure_india_osm_transit
 from app.services.mumbai_rail_service import matches_travel_mode, transit_mode_for_operator
 
 
@@ -33,7 +39,7 @@ class LocationService:
         search_radius = (
             max(radius_m, 2800)
             if mode_norm in {"train", "local", "express_train", "express_bus", "metro", "mono"}
-            else max(radius_m, 2400 if mode_norm == "all" else radius_m)
+            else max(radius_m, 4800 if mode_norm == "all" else radius_m)
         )
         raw_candidates = self.repo.find_nearby_stops(
             lat=lat, lng=lng, radius_m=search_radius, limit=320
@@ -130,6 +136,77 @@ class LocationService:
             stops=stops_out,
         )
 
+    async def _ensure_locality_bus_stop_fallback(
+        self, lat: float, lng: float
+    ) -> bool:
+        """If OSM/GTFS has 0 bus stops inside 900m, resolve the local area name (e.g. Khadi Gaon) and connect a local feeder stop."""
+        if not (settings.enable_nominatim_geocoding and settings.enable_india_osm_overpass):
+            return False
+        rev = await self.reverse_geocode(lat=lat, lng=lng)
+        raw_name = (rev.name or "").strip()
+        if not raw_name or raw_name.startswith(("GPS (", "Near ")):
+            return False
+        locality = raw_name.split(",")[0].strip()
+        if not locality or len(locality) < 3:
+            return False
+
+        op_code, op_name = _infer_city_operator(lat, lng)
+        if op_code not in self.repo.store.operators:
+            self.repo.store.operators[op_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{op_code}"),
+                code=op_code,
+                name=op_name,
+                status="active",
+                live_gps_available=False,
+            )
+
+        stop_label = (
+            locality
+            if any(w in locality.lower() for w in ("bus", "stop", "stand", "naka", "depot"))
+            else f"{locality} Bus Stop"
+        )
+        sid = deterministic_uuid(f"locality-bus:{round(lat, 3)}:{round(lng, 3)}:{locality.lower()}")
+        if sid not in self.repo.store.stops:
+            local_stop = StopRecord(
+                id=sid,
+                operator_code=op_code,
+                external_id=f"local:{locality.lower().replace(' ', '_')}",
+                name=stop_label,
+                lat=lat,
+                lng=lng,
+            )
+            self.repo.store.stops[sid] = local_stop
+
+            # Connect to the nearest seeded/OSM bus hub within 12 km so arrivals & A->B routing work immediately
+            nearby_hubs = [
+                (s, d)
+                for s, d in self.repo.find_nearby_stops(lat=lat, lng=lng, radius_m=12000, limit=20)
+                if s.id != sid
+                and transit_mode_for_operator(s.operator_code) in {"bus", "express_bus"}
+            ]
+            if nearby_hubs:
+                anchor, dist_m = nearby_hubs[0]
+                seg_min = max(4, min(45, round(((dist_m / 1000.0) * 1.25 / 18.0) * 60.0)))
+                for suffix, stop_pair, end_name in [
+                    ("UP", (sid, anchor.id), anchor.name),
+                    ("DN", (anchor.id, sid), stop_label),
+                ]:
+                    rid = deterministic_uuid(f"locality-route:{sid}:{anchor.id}:{suffix}")
+                    self.repo.store.routes[rid] = RouteRecord(
+                        id=rid,
+                        operator_code=op_code,
+                        external_id=f"local:{sid[:8]}:{suffix}",
+                        route_number="LOCAL-BUS",
+                        route_name=f"{op_code} {stop_label} – {anchor.name}",
+                        direction_name=f"Towards {end_name}",
+                        stop_ids=stop_pair,
+                        segment_minutes=(seg_min,),
+                        headway_minutes=15,
+                    )
+            self.repo.store.rebuild_indexes()
+            return True
+        return False
+
     async def get_nearby_stops_async(
         self,
         lat: float,
@@ -156,6 +233,17 @@ class LocationService:
                     self.repo, lat=lat, lng=lng, radius_m=5000
                 )
             if added > 0:
+                res = self.get_nearby_stops(
+                    lat=lat, lng=lng, radius_m=radius_m, limit=limit, mode=mode
+                )
+
+        if mode_norm in {"all", "bus", "city_bus"}:
+            has_close_bus = any(
+                s.walking_distance_m <= 2500
+                and transit_mode_for_operator(s.operator_code) in {"bus", "city_bus", "express_bus"}
+                for s in res.stops
+            )
+            if not has_close_bus and await self._ensure_locality_bus_stop_fallback(lat, lng):
                 res = self.get_nearby_stops(
                     lat=lat, lng=lng, radius_m=radius_m, limit=limit, mode=mode
                 )

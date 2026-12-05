@@ -126,15 +126,28 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   bool _startupAttempted = false;
   bool _manualSelected = false;
   StreamSubscription<Position>? _refineSub;
+  StreamSubscription<ServiceStatus>? _serviceStatusSub;
   Timer? _refineTimer;
   DateTime? _lastFixAt;
 
   LocationController(this._ref, this._api)
-      : super(const AsyncValue.data(MumbaiPresetLocation.andheriEast));
+      : super(const AsyncValue.data(MumbaiPresetLocation.andheriEast)) {
+    if (!kIsWeb) {
+      try {
+        _serviceStatusSub = Geolocator.getServiceStatusStream().listen((status) {
+          if (status == ServiceStatus.enabled && !_manualSelected) {
+            _startupAttempted = false;
+            detectCurrentLocation();
+          }
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+  }
 
   @override
   void dispose() {
     _stopRefinement();
+    _serviceStatusSub?.cancel();
     super.dispose();
   }
 

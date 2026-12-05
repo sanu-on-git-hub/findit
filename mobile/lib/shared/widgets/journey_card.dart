@@ -16,14 +16,14 @@ class JourneyCard extends StatelessWidget {
     required this.onSelect,
   });
 
-  String _badgeLabel(String badge) {
+  String _badgeLabel(String badge, {bool isRailOnly = false}) {
     switch (badge) {
       case 'recommended':
         return 'Best Match';
       case 'fastest':
         return 'Fastest';
       case 'fewest_transfers':
-        return 'Direct Bus';
+        return isRailOnly ? 'Direct Train' : 'Direct Bus';
       default:
         return 'Alternative';
     }
@@ -74,7 +74,8 @@ class JourneyCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(99),
                           ),
                           child: Text(
-                            _badgeLabel(option.badge),
+                            _badgeLabel(option.badge,
+                                isRailOnly: option.isRailOnly),
                             style: TextStyle(
                               color: isRecommended
                                   ? Colors.white
@@ -119,13 +120,25 @@ class JourneyCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        TransitModes.formatDuration(option.totalDurationMin),
+                        !option.isPast && option.nextBusEtaMin > 45
+                            ? 'Ride ${TransitModes.formatDuration(option.totalDurationMin)}'
+                            : TransitModes.formatDuration(
+                                option.totalDurationMin),
                         style: const TextStyle(
-                          fontSize: 20,
+                          fontSize: 19,
                           fontWeight: FontWeight.w900,
                           color: AppColors.textPrimary,
                         ),
                       ),
+                      if (!option.isPast && option.nextBusEtaMin > 45)
+                        Text(
+                          'Departs in ${TransitModes.formatDuration(option.nextBusEtaMin)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primaryDark,
+                          ),
+                        ),
                       if (!option.isRailOnly &&
                           option.totalEstimatedFareInr > 0)
                         Text(
