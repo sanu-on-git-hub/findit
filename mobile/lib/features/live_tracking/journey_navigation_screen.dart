@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart' as ll;
 import 'package:tracker/core/audio/arrival_alarm_service.dart';
+import 'package:tracker/core/location/osrm_routing_service.dart';
 import 'package:tracker/core/network/api_client.dart';
 import 'package:tracker/core/theme/app_theme.dart';
 import 'package:tracker/shared/models/transit_models.dart';
@@ -73,6 +75,11 @@ class _JourneyNavigationScreenState
   String _liveTrafficLevel = 'clear';
   String _liveTrafficLabel = 'Smooth Flow';
   int? _approachingBusEtaMin;
+  List<ll.LatLng> _busRoadPath = const [];
+  List<ll.LatLng> _walkToStopPath = const [];
+  List<LiveMapVehicle> _liveRouteVehicles = const [];
+  String? _loadedRoadRouteId;
+  Position? _lastWalkPathOrigin;
 
   // Multilingual alarm state
   bool _alarmEnabled = true;
@@ -136,6 +143,52 @@ class _JourneyNavigationScreenState
     } else {
       _initialWalkMeters = 120;
       _liveWalkMeters = 120;
+    }
+    _refreshRouteGeometries();
+  }
+
+  Future<void> _refreshRouteGeometries() async {
+    final busLeg = _nextBusLeg;
+    if (busLeg != null &&
+        !busLeg.isRail &&
+        busLeg.routeId != null &&
+        _loadedRoadRouteId != busLeg.routeId) {
+      final stops = _stopsForBusLeg(busLeg);
+      if (stops.length >= 2) {
+        _loadedRoadRouteId = busLeg.routeId;
+        final pts = await OsrmRoutingService.fetchBusRoadPath(stops);
+        if (mounted && _nextBusLeg?.routeId == busLeg.routeId) {
+          setState(() => _busRoadPath = pts);
+        }
+      }
+    }
+    if (!_boarded && _lastGpsPosition != null) {
+      final targetStop =
+          busLeg?.boardStop ?? widget.option.legs[_activeLegIndex].boardStop;
+      final toLat = targetStop?.lat ?? widget.destLat;
+      final toLng = targetStop?.lng ?? widget.destLng;
+      if (toLat != null && toLng != null) {
+        final movedFar = _lastWalkPathOrigin == null ||
+            Geolocator.distanceBetween(
+                  _lastWalkPathOrigin!.latitude,
+                  _lastWalkPathOrigin!.longitude,
+                  _lastGpsPosition!.latitude,
+                  _lastGpsPosition!.longitude,
+                ) >=
+                60;
+        if (movedFar) {
+          _lastWalkPathOrigin = _lastGpsPosition;
+          final wPts = await OsrmRoutingService.fetchWalkingPath(
+            fromLat: _lastGpsPosition!.latitude,
+            fromLng: _lastGpsPosition!.longitude,
+            toLat: toLat,
+            toLng: toLng,
+          );
+          if (mounted) {
+            setState(() => _walkToStopPath = wPts);
+          }
+        }
+      }
     }
   }
 
@@ -238,6 +291,19 @@ class _JourneyNavigationScreenState
             (data['traffic_label'] as String?) ?? _liveTrafficLabel;
         if (vehicles.isNotEmpty) {
           final v = _pickBestVehicle(vehicles, busLeg);
+          _liveRouteVehicles = [
+            for (final raw in vehicles)
+              if (raw is Map<String, dynamic> &&
+                  raw['lat'] is num &&
+                  raw['lng'] is num)
+                LiveMapVehicle(
+                  lat: (raw['lat'] as num).toDouble(),
+                  lng: (raw['lng'] as num).toDouble(),
+                  label:
+                      '${busLeg.routeNumber ?? ''} • ${raw['current_stop_name'] ?? 'Active'}',
+                  etaMinutes: raw['eta_minutes'] as int?,
+                ),
+          ];
           _approachingBusEtaMin = v['eta_minutes'] as int?;
           final s = (v['speed_kmh'] as num?)?.toDouble();
           final mode = (v['tracking_mode'] as String?) ?? 'live_schedule_sync';
@@ -421,6 +487,7 @@ class _JourneyNavigationScreenState
             _liveWalkMeters = distM;
             _initialWalkMeters = math.max(_initialWalkMeters ?? distM, distM);
           });
+          unawaited(_refreshRouteGeometries());
         }
       }
 
@@ -1179,6 +1246,25 @@ class _JourneyNavigationScreenState
                 ],
               ),
             ),
+            if (busStops.length >= 2) ...[
+              const SizedBox(height: 12),
+              TransitRadarMap.corridor(
+                corridorStops: busStops,
+                activeStopIndex: 0,
+                segmentFraction: 0.0,
+                userLat: _lastGpsPosition?.latitude,
+                userLng: _lastGpsPosition?.longitude,
+                isRail: busLeg?.isRail ?? false,
+                roadPath: _busRoadPath,
+                walkPath: _walkToStopPath,
+                otherVehicles: _liveRouteVehicles,
+                trafficLevel: _liveTrafficLevel,
+                showActiveVehicle: false,
+                customTitle: busLeg?.isRail == true
+                    ? 'Walk to Station & Approaching Trains'
+                    : 'Walk to Stop & Approaching Buses',
+              ),
+            ],
           ] else if (busLeg != null) ...[
             // PHASE 2: Live Corridor Map + m-Indicator Style Live Track + Traffic Speed
             _buildInsideBusHeader(busLeg, busStops),
@@ -1191,6 +1277,9 @@ class _JourneyNavigationScreenState
                 userLat: _lastGpsPosition?.latitude,
                 userLng: _lastGpsPosition?.longitude,
                 isRail: busLeg.isRail,
+                roadPath: _busRoadPath,
+                otherVehicles: _liveRouteVehicles,
+                trafficLevel: _liveTrafficLevel,
               ),
               const SizedBox(height: 12),
             ],

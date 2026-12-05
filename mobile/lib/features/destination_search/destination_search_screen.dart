@@ -7,6 +7,7 @@ import 'package:tracker/core/location/location_service.dart';
 import 'package:tracker/core/network/api_client.dart';
 import 'package:tracker/core/theme/app_theme.dart';
 import 'package:tracker/shared/models/transit_models.dart';
+import 'package:tracker/shared/widgets/map_pin_picker.dart';
 
 class DestinationSearchScreen extends ConsumerStatefulWidget {
   final bool isSelectingOrigin;
@@ -187,6 +188,28 @@ class _DestinationSearchScreenState
               ),
           ],
         ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              final origin = ref.read(currentLocationProvider).valueOrNull ??
+                  MumbaiPresetLocation.andheriEast;
+              final picked = await showMapPinPicker(
+                context,
+                apiClient: ref.read(apiClientProvider),
+                initialLat: origin.lat,
+                initialLng: origin.lng,
+                title: widget.isSelectingOrigin
+                    ? 'Pick Starting Spot on Map'
+                    : 'Pick Destination on Map',
+              );
+              if (picked != null && mounted) {
+                await _handleSelection(picked);
+              }
+            },
+            icon: const Icon(Icons.pin_drop_rounded, size: 18),
+            label: const Text('Map'),
+          ),
+        ],
       ),
       body: Column(
         children: [

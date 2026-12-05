@@ -6,6 +6,7 @@ import 'package:tracker/core/network/api_client.dart';
 import 'package:tracker/core/theme/app_theme.dart';
 import 'package:tracker/shared/models/transit_models.dart';
 import 'package:tracker/shared/widgets/empty_state_view.dart';
+import 'package:tracker/shared/widgets/map_pin_picker.dart';
 import 'package:tracker/shared/widgets/operator_badge.dart';
 import 'package:tracker/shared/widgets/transit_radar_map.dart';
 import 'package:tracker/shared/widgets/travel_mode_sheet.dart';
@@ -158,6 +159,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       'returnToCaller': true,
                     },
                   );
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: AppColors.primarySoft,
+                  child: Icon(Icons.pin_drop_rounded,
+                      color: AppColors.primaryDark),
+                ),
+                title: const Text('Drop a pin on Street Map'),
+                subtitle:
+                    const Text('Tap or move map to set exact gate or stop'),
+                onTap: () async {
+                  final current = ref.read(currentLocationProvider).valueOrNull ??
+                      MumbaiPresetLocation.andheriEast;
+                  Navigator.pop(ctx);
+                  final picked = await showMapPinPicker(
+                    context,
+                    apiClient: ref.read(apiClientProvider),
+                    initialLat: current.lat,
+                    initialLng: current.lng,
+                    title: 'Pick Starting Spot on Map',
+                  );
+                  if (picked != null && mounted) {
+                    ref.read(currentLocationProvider.notifier).selectPreset(
+                          LatLngPoint(
+                            lat: picked.lat,
+                            lng: picked.lng,
+                            label: picked.name,
+                          ),
+                        );
+                  }
                 },
               ),
               const Divider(),
