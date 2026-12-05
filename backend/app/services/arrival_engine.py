@@ -243,8 +243,52 @@ class ArrivalEngine:
         slots = cls._compute_past_minutes_ago_slots(route, stop_index, now_utc, max_slots=1)
         return slots[0] if slots else None
 
+    def _match_downstream_destination(
+        self,
+        route: RouteRecord,
+        board_idx: int,
+        dest_lat: Optional[float],
+        dest_lng: Optional[float],
+        dest_stop_id: Optional[str],
+        dest_name: Optional[str],
+    ) -> Optional[tuple[str, str, int, int, int]]:
+        """Find best matching downstream alight stop for (dest_stop_id / dest_lat,dest_lng / dest_name)."""
+        if dest_stop_id is None and dest_lat is None and not (dest_name and dest_name.strip()):
+            return None
+
+        clean_name = (dest_name or "").strip().lower()
+        best: Optional[tuple[float, int, str, str]] = None
+        for idx in range(board_idx + 1, len(route.stop_ids)):
+            st = self.repo.get_stop(route.stop_ids[idx])
+            if st is None:
+                continue
+            if dest_stop_id and st.id == dest_stop_id:
+                best = (0.0, idx, st.id, st.name)
+                break
+            if dest_lat is not None and dest_lng is not None:
+                d_m = haversine_distance_m(st.lat, st.lng, dest_lat, dest_lng)
+                if d_m <= 1100.0 and (best is None or d_m < best[0]):
+                    best = (d_m, idx, st.id, st.name)
+            elif clean_name and clean_name in st.name.lower():
+                best = (100.0, idx, st.id, st.name)
+                break
+
+        if best is None:
+            return None
+        d_m, d_idx, d_id, d_name = best
+        base_ride_min = max(2, sum(route.segment_minutes[board_idx:d_idx]))
+        stops_to_dest = d_idx - board_idx
+        return d_id, d_name, round(d_m), base_ride_min, stops_to_dest
+
     def get_stop_arrivals(
-        self, stop_id: str, window_min: int = 120, now_utc: Optional[datetime] = None
+        self,
+        stop_id: str,
+        window_min: int = 120,
+        now_utc: Optional[datetime] = None,
+        dest_lat: Optional[float] = None,
+        dest_lng: Optional[float] = None,
+        dest_stop_id: Optional[str] = None,
+        dest_name: Optional[str] = None,
     ) -> StopArrivalsResponse:
         now = now_utc or datetime.now(timezone.utc)
         stop = self.repo.get_stop(stop_id)
@@ -254,11 +298,21 @@ class ArrivalEngine:
         routes = self.repo.list_routes_for_stop(stop_id)
         arrivals: list[StopArrivalOut] = []
         past_arrivals: list[StopArrivalOut] = []
+        has_dest_filter = bool(
+            dest_stop_id or (dest_lat is not None and dest_lng is not None) or (dest_name and dest_name.strip())
+        )
 
         for route in routes:
             if route.stop_ids[-1] == stop_id:
                 continue
             stop_idx = route.stop_ids.index(stop_id)
+            dest_match = (
+                self._match_downstream_destination(
+                    route, stop_idx, dest_lat, dest_lng, dest_stop_id, dest_name
+                )
+                if has_dest_filter
+                else None
+            )
             eff_window = max(
                 window_min,
                 1440
@@ -268,6 +322,26 @@ class ArrivalEngine:
                 )
                 else max(window_min, 720),
             )
+
+            def _dest_fields(dep_dt: datetime, speed_kmh: Optional[float] = None) -> dict:
+                if dest_match is None:
+                    return {}
+                d_id, d_name, d_walk_m, base_ride, stops_to_d = dest_match
+                _, r_delay, _ = classify_traffic(
+                    speed_kmh, dep_dt, base_minutes=base_ride, operator_code=route.operator_code
+                )
+                ride_total = max(2, base_ride + r_delay)
+                dest_arr_ist = (dep_dt + timedelta(minutes=ride_total)).astimezone(IST).strftime("%H:%M")
+                return {
+                    "serves_destination": True,
+                    "destination_stop_id": d_id,
+                    "destination_stop_name": d_name,
+                    "destination_walk_m": d_walk_m,
+                    "ride_duration_min": ride_total,
+                    "stops_to_destination": stops_to_d,
+                    "destination_arrival_ist": dest_arr_ist,
+                }
+
             eta = self.estimate_next_arrival(route, stop_id, now)
             if eta.eta_minutes <= eff_window:
                 arr_ist = eta.expected_arrival_at.astimezone(IST).strftime("%H:%M")
@@ -289,6 +363,7 @@ class ArrivalEngine:
                         live_speed_kmh=eta.live_speed_kmh,
                         arrival_time_ist=arr_ist,
                         status="arriving" if eta.eta_minutes <= 3 else "upcoming",
+                        **_dest_fields(eta.expected_arrival_at, eta.live_speed_kmh),
                     )
                 )
 
@@ -322,6 +397,7 @@ class ArrivalEngine:
                         live_speed_kmh=None,
                         arrival_time_ist=exp_dt.astimezone(IST).strftime("%H:%M"),
                         status="arriving" if adj_min <= 3 else "upcoming",
+                        **_dest_fields(exp_dt),
                     )
                 )
 
@@ -347,11 +423,16 @@ class ArrivalEngine:
                         live_speed_kmh=None,
                         arrival_time_ist=past_ist,
                         status="past",
+                        **_dest_fields(past_dt),
                     )
                 )
 
-        arrivals.sort(key=lambda a: a.eta_minutes)
-        past_arrivals.sort(key=lambda a: a.eta_minutes, reverse=True)
+        if has_dest_filter:
+            arrivals.sort(key=lambda a: (not a.serves_destination, a.eta_minutes))
+            past_arrivals.sort(key=lambda a: (not a.serves_destination, -a.eta_minutes))
+        else:
+            arrivals.sort(key=lambda a: a.eta_minutes)
+            past_arrivals.sort(key=lambda a: a.eta_minutes, reverse=True)
         return StopArrivalsResponse(
             stop_id=stop.id,
             stop_name=stop.name,

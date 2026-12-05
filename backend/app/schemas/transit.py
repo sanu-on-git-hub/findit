@@ -67,6 +67,13 @@ class StopArrivalOut(BaseModel):
     live_speed_kmh: Optional[float] = None
     arrival_time_ist: str = ""
     status: Literal["past", "arriving", "upcoming"] = "upcoming"
+    serves_destination: bool = False
+    destination_stop_id: Optional[str] = None
+    destination_stop_name: Optional[str] = None
+    destination_walk_m: Optional[int] = None
+    ride_duration_min: Optional[int] = None
+    stops_to_destination: Optional[int] = None
+    destination_arrival_ist: str = ""
 
 
 class StopArrivalsResponse(BaseModel):

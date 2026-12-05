@@ -15,12 +15,16 @@ class RouteScheduleScreen extends ConsumerStatefulWidget {
   final String routeId;
   final String? stopId;
   final String? routeNumberHint;
+  final String? destStopId;
+  final String? destName;
 
   const RouteScheduleScreen({
     super.key,
     required this.routeId,
     this.stopId,
     this.routeNumberHint,
+    this.destStopId,
+    this.destName,
   });
 
   @override
@@ -772,6 +776,7 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
                         segmentFraction: pos.segFraction,
                         userLat: pos.vehicleLat,
                         userLng: pos.vehicleLng,
+                        highlightDestStopId: widget.destStopId,
                       ),
                     ],
                     const SizedBox(height: 10),
@@ -792,6 +797,20 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
                                     !pos.isStaged && i == pos.currentIdx;
                                 final isStagedOrigin =
                                     pos.isStaged && i == 0;
+                                final isBoardStop = widget.stopId != null &&
+                                    st.stopId == widget.stopId;
+                                final isDestStop =
+                                    (widget.destStopId != null &&
+                                            st.stopId == widget.destStopId) ||
+                                        (widget.destStopId == null &&
+                                            widget.destName != null &&
+                                            widget.destName!
+                                                .trim()
+                                                .isNotEmpty &&
+                                            st.name.toLowerCase().contains(
+                                                widget.destName!
+                                                    .trim()
+                                                    .toLowerCase()));
                                 final deltaMin = stopMin - nowMin;
 
                                 return Padding(
@@ -801,12 +820,27 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 8, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: isCurrent
-                                          ? AppColors.liveGreenBg
-                                          : (isStagedOrigin
-                                              ? AppColors.primarySoft
-                                                  .withValues(alpha: 0.45)
-                                              : Colors.transparent),
+                                      color: isDestStop
+                                          ? AppColors.primarySoft
+                                          : isCurrent
+                                              ? AppColors.liveGreenBg
+                                              : isBoardStop
+                                                  ? AppColors.liveGreenBg
+                                                      .withValues(alpha: 0.65)
+                                                  : (isStagedOrigin
+                                                      ? AppColors.primarySoft
+                                                          .withValues(
+                                                              alpha: 0.45)
+                                                      : Colors.transparent),
+                                      border: isDestStop
+                                          ? Border.all(
+                                              color: AppColors.primaryDark,
+                                              width: 1.5)
+                                          : isBoardStop
+                                              ? Border.all(
+                                                  color: AppColors.liveGreen,
+                                                  width: 1.3)
+                                              : null,
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     child: Row(
@@ -874,18 +908,45 @@ class _RouteScheduleScreenState extends ConsumerState<RouteScheduleScreen> {
                                         ),
                                         const SizedBox(width: 10),
                                         Expanded(
-                                          child: Text(
-                                            st.name,
-                                            style: TextStyle(
-                                              fontWeight:
-                                                  (isCurrent || isStagedOrigin)
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                st.name,
+                                                style: TextStyle(
+                                                  fontWeight: (isCurrent ||
+                                                          isStagedOrigin ||
+                                                          isDestStop ||
+                                                          isBoardStop)
                                                       ? FontWeight.w800
                                                       : FontWeight.w600,
-                                              fontSize: 13.5,
-                                              color: isPassed
-                                                  ? AppColors.textSecondary
-                                                  : AppColors.textPrimary,
-                                            ),
+                                                  fontSize: 13.5,
+                                                  color: isPassed
+                                                      ? AppColors.textSecondary
+                                                      : AppColors.textPrimary,
+                                                ),
+                                              ),
+                                              if (isDestStop)
+                                                const Text(
+                                                  'YOUR DESTINATION • GET OFF HERE',
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color:
+                                                        AppColors.primaryDark,
+                                                  ),
+                                                )
+                                              else if (isBoardStop)
+                                                const Text(
+                                                  'YOUR BOARDING STOP',
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: AppColors.liveGreen,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
                                         Text(

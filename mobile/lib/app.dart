@@ -46,10 +46,22 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/stops/:stopId/arrivals',
-      builder: (_, state) => ArrivalBoardScreen(
-        stopId: state.pathParameters['stopId']!,
-        stopName: (state.extra as String?) ?? 'Bus Stop',
-      ),
+      builder: (_, state) {
+        final raw = state.extra;
+        if (raw is Map<String, dynamic>) {
+          return ArrivalBoardScreen(
+            stopId: state.pathParameters['stopId']!,
+            stopName: (raw['stopName'] as String?) ?? 'Bus Stop',
+            initialDestLat: raw['destLat'] as double?,
+            initialDestLng: raw['destLng'] as double?,
+            initialDestName: raw['destName'] as String?,
+          );
+        }
+        return ArrivalBoardScreen(
+          stopId: state.pathParameters['stopId']!,
+          stopName: (raw as String?) ?? 'Bus Stop',
+        );
+      },
     ),
     GoRoute(
       path: '/routes/:routeId/schedule',
@@ -59,6 +71,8 @@ final _router = GoRouter(
           routeId: state.pathParameters['routeId']!,
           stopId: args['stopId'] as String?,
           routeNumberHint: args['routeNumber'] as String?,
+          destStopId: args['destStopId'] as String?,
+          destName: args['destName'] as String?,
         );
       },
     ),

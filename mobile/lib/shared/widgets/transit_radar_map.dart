@@ -39,6 +39,7 @@ class TransitRadarMap extends StatefulWidget {
   final String trafficLevel;
   final bool showActiveVehicle;
   final String? customTitle;
+  final String? highlightDestStopId;
 
   const TransitRadarMap.nearby({
     super.key,
@@ -59,7 +60,8 @@ class TransitRadarMap extends StatefulWidget {
         otherVehicles = const [],
         trafficLevel = 'clear',
         showActiveVehicle = false,
-        customTitle = null;
+        customTitle = null,
+        highlightDestStopId = null;
 
   const TransitRadarMap.corridor({
     super.key,
@@ -75,6 +77,7 @@ class TransitRadarMap extends StatefulWidget {
     this.trafficLevel = 'clear',
     this.showActiveVehicle = true,
     this.customTitle,
+    this.highlightDestStopId,
   })  : centerLat = 0,
         centerLng = 0,
         centerLabel = 'Route Map',
@@ -561,31 +564,82 @@ class _TransitRadarMapState extends State<TransitRadarMap> {
                   for (int i = 0; i < stops.length; i++)
                     Marker(
                       point: stopPoints[i],
-                      width: (i == 0 || i == stops.length - 1) ? 22 : 14,
-                      height: (i == 0 || i == stops.length - 1) ? 22 : 14,
+                      width: (stops[i].stopId == widget.highlightDestStopId ||
+                              i == stops.length - 1)
+                          ? 110
+                          : (i == 0 ? 22 : 14),
+                      height: (stops[i].stopId == widget.highlightDestStopId ||
+                              i == stops.length - 1)
+                          ? 44
+                          : (i == 0 ? 22 : 14),
                       child: Tooltip(
                         message: stops[i].name,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: i == stops.length - 1
-                                ? AppColors.primary
-                                : (widget.showActiveVehicle && i <= currIdx
-                                    ? _trafficColor()
-                                    : (i == 0
-                                        ? const Color(0xFF2563EB)
-                                        : Colors.white)),
-                            border: Border.all(
-                              color: i == stops.length - 1
-                                  ? AppColors.primaryDark
-                                  : AppColors.textSecondary,
-                              width: 1.8,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: (stops[i].stopId ==
+                                          widget.highlightDestStopId ||
+                                      i == 0 ||
+                                      i == stops.length - 1)
+                                  ? 22
+                                  : 14,
+                              height: (stops[i].stopId ==
+                                          widget.highlightDestStopId ||
+                                      i == 0 ||
+                                      i == stops.length - 1)
+                                  ? 22
+                                  : 14,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: (stops[i].stopId ==
+                                            widget.highlightDestStopId ||
+                                        i == stops.length - 1)
+                                    ? AppColors.primary
+                                    : (widget.showActiveVehicle && i <= currIdx
+                                        ? _trafficColor()
+                                        : (i == 0
+                                            ? const Color(0xFF2563EB)
+                                            : Colors.white)),
+                                border: Border.all(
+                                  color: (stops[i].stopId ==
+                                              widget.highlightDestStopId ||
+                                          i == stops.length - 1)
+                                      ? AppColors.primaryDark
+                                      : AppColors.textSecondary,
+                                  width: 1.8,
+                                ),
+                              ),
+                              child: (stops[i].stopId ==
+                                          widget.highlightDestStopId ||
+                                      i == stops.length - 1)
+                                  ? const Icon(Icons.flag_rounded,
+                                      size: 11, color: Colors.white)
+                                  : null,
                             ),
-                          ),
-                          child: i == stops.length - 1
-                              ? const Icon(Icons.flag_rounded,
-                                  size: 11, color: Colors.white)
-                              : null,
+                            if (stops[i].stopId == widget.highlightDestStopId ||
+                                (widget.highlightDestStopId == null &&
+                                    i == stops.length - 1))
+                              Container(
+                                margin: const EdgeInsets.only(top: 2),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primaryDark,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  stops[i].name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ),

@@ -1220,3 +1220,30 @@ def test_telemetry_loop_forward_tiebreak_and_coslat_projection() -> None:
     assert crowd_pos.progress_percent is not None and crowd_pos.progress_percent >= 90
 
 
+def test_destination_aware_stop_arrivals_highlighting() -> None:
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)  # 10:00 AM IST
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+
+    # Pick Andheri Station East (multiple BEST buses, only SEEPZ routes reach SEEPZ)
+    nearby = repo.find_nearby_stops(lat=19.1197, lng=72.8482, radius_m=500, limit=5)
+    board_stop = next(s for s, _ in nearby if s.operator_code == "BEST")
+
+    board = arrival.get_stop_arrivals(
+        stop_id=board_stop.id,
+        now_utc=fixed_now,
+        dest_lat=19.1268,
+        dest_lng=72.8772,
+        dest_name="SEEPZ",
+    )
+    assert len(board.arrivals) >= 1
+    assert board.arrivals[0].serves_destination is True
+    assert board.arrivals[0].destination_stop_name is not None
+    assert board.arrivals[0].ride_duration_min is not None and board.arrivals[0].ride_duration_min >= 2
+    assert board.arrivals[0].destination_arrival_ist != ""
+
+
+

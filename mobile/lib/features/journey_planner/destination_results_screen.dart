@@ -613,6 +613,37 @@ class _DestinationResultsScreenState
                                     ],
                                   ),
                                 ),
+                              if (visibleOptions.any((o) => !o.isPast)) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Builder(
+                                    builder: (context) {
+                                      final bestOpt = visibleOptions
+                                          .firstWhere((o) => !o.isPast);
+                                      return ElevatedButton.icon(
+                                        onPressed: () {
+                                          context.push(
+                                            '/navigate',
+                                            extra: {
+                                              'option': bestOpt,
+                                              'destName': _destName,
+                                              'destLat': _destLat,
+                                              'destLng': _destLng,
+                                              'language': _language,
+                                            },
+                                          );
+                                        },
+                                        icon: const Icon(
+                                            Icons.navigation_rounded),
+                                        label: Text(
+                                          'Start Auto-Tracking (${bestOpt.routeTitle ?? 'Best Route'} • in ${bestOpt.nextBusEtaMin} min)',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 10),
                                 child: Text(
@@ -646,6 +677,11 @@ class _DestinationResultsScreenState
                                             'stopId':
                                                 firstLeg.boardStop?.stopId,
                                             'routeNumber': firstLeg.routeNumber,
+                                            if (firstLeg.alightStop?.stopId !=
+                                                null)
+                                              'destStopId':
+                                                  firstLeg.alightStop!.stopId,
+                                            'destName': _destName,
                                           },
                                         );
                                         return;

@@ -208,6 +208,13 @@ class StopArrival {
   final double? liveSpeedKmh;
   final String arrivalTimeIst;
   final String status; // past | arriving | upcoming
+  final bool servesDestination;
+  final String? destinationStopId;
+  final String? destinationStopName;
+  final int? destinationWalkM;
+  final int? rideDurationMin;
+  final int? stopsToDestination;
+  final String destinationArrivalIst;
 
   const StopArrival({
     required this.routeId,
@@ -225,6 +232,13 @@ class StopArrival {
     this.liveSpeedKmh,
     this.arrivalTimeIst = '',
     this.status = 'upcoming',
+    this.servesDestination = false,
+    this.destinationStopId,
+    this.destinationStopName,
+    this.destinationWalkM,
+    this.rideDurationMin,
+    this.stopsToDestination,
+    this.destinationArrivalIst = '',
   });
 
   bool get isLive => trackingSource == 'live_gps';
@@ -246,6 +260,14 @@ class StopArrival {
         liveSpeedKmh: (json['live_speed_kmh'] as num?)?.toDouble(),
         arrivalTimeIst: json['arrival_time_ist'] as String? ?? '',
         status: json['status'] as String? ?? 'upcoming',
+        servesDestination: json['serves_destination'] as bool? ?? false,
+        destinationStopId: json['destination_stop_id'] as String?,
+        destinationStopName: json['destination_stop_name'] as String?,
+        destinationWalkM: json['destination_walk_m'] as int?,
+        rideDurationMin: json['ride_duration_min'] as int?,
+        stopsToDestination: json['stops_to_destination'] as int?,
+        destinationArrivalIst:
+            json['destination_arrival_ist'] as String? ?? '',
       );
 }
 

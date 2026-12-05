@@ -61,8 +61,23 @@ class TrackerApiClient {
         .toList();
   }
 
-  Future<StopArrivalsBoard> fetchStopArrivals(String stopId) async {
-    final res = await _dio.get<Map<String, dynamic>>('/stops/$stopId/arrivals');
+  Future<StopArrivalsBoard> fetchStopArrivals(
+    String stopId, {
+    double? destLat,
+    double? destLng,
+    String? destStopId,
+    String? destName,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/stops/$stopId/arrivals',
+      queryParameters: {
+        if (destLat != null) 'dest_lat': destLat,
+        if (destLng != null) 'dest_lng': destLng,
+        if (destStopId != null && destStopId.isNotEmpty)
+          'dest_stop_id': destStopId,
+        if (destName != null && destName.isNotEmpty) 'dest_name': destName,
+      },
+    );
     return StopArrivalsBoard.fromJson(res.data!);
   }
 

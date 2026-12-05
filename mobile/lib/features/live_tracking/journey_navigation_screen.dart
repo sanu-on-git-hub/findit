@@ -78,8 +78,11 @@ class _JourneyNavigationScreenState
   List<ll.LatLng> _busRoadPath = const [];
   List<ll.LatLng> _walkToStopPath = const [];
   List<LiveMapVehicle> _liveRouteVehicles = const [];
+  List<StopArrival> _stopDestArrivals = const [];
+  String? _loadedArrivalsStopId;
   String? _loadedRoadRouteId;
   Position? _lastWalkPathOrigin;
+  bool _journeyArrived = false;
 
   // Multilingual alarm state
   bool _alarmEnabled = true;
@@ -161,6 +164,29 @@ class _JourneyNavigationScreenState
           setState(() => _busRoadPath = pts);
         }
       }
+    }
+    final boardStopId = busLeg?.boardStop?.stopId;
+    if (!_boarded &&
+        boardStopId != null &&
+        boardStopId.isNotEmpty &&
+        _loadedArrivalsStopId != boardStopId) {
+      _loadedArrivalsStopId = boardStopId;
+      try {
+        final board = await ref.read(apiClientProvider).fetchStopArrivals(
+              boardStopId,
+              destLat: widget.destLat ?? busLeg?.alightStop?.lat,
+              destLng: widget.destLng ?? busLeg?.alightStop?.lng,
+              destStopId: busLeg?.alightStop?.stopId,
+              destName: widget.destName,
+            );
+        final matched = board.arrivals
+            .where((a) => a.servesDestination && !a.isPast)
+            .take(5)
+            .toList();
+        if (mounted) {
+          setState(() => _stopDestArrivals = matched);
+        }
+      } catch (_) {}
     }
     if (!_boarded && _lastGpsPosition != null) {
       final targetStop =
@@ -489,6 +515,19 @@ class _JourneyNavigationScreenState
           });
           unawaited(_refreshRouteGeometries());
         }
+        // Auto-detect final arrival on trailing walk leg
+        final isFinalWalkLeg =
+            _nextBusLeg == null && _activeLegIndex == widget.option.legs.length - 1;
+        if (isFinalWalkLeg && distM <= 45.0 && pos.accuracy <= 85 && !_journeyArrived) {
+          setState(() => _journeyArrived = true);
+          if (_alarmEnabled && !_alarmFired) {
+            unawaited(_triggerAlarm(
+              stopName: widget.destName,
+              isEarlyWarning: false,
+              vehicleWord: 'Walk',
+            ));
+          }
+        }
       }
 
       // Auto-board detection: if phone GPS moves cleanly along the upcoming bus/rail corridor at ride speed
@@ -522,6 +561,48 @@ class _JourneyNavigationScreenState
           pos.longitude,
           _effectiveBusSpeedKmh,
         );
+      }
+
+      // Auto-advance to transfer / final walk leg once rider alights and walks away from alightStop
+      final stops = _stopsForBusLeg(currentLeg);
+      if (stops.isNotEmpty && _onBusStopIndex >= stops.length - 1) {
+        final hasNextLeg = _activeLegIndex < widget.option.legs.length - 1;
+        if (hasNextLeg && pos.accuracy <= 95 && instSpeedKmh <= 12.5) {
+          final movedFromAlightM = Geolocator.distanceBetween(
+            pos.latitude,
+            pos.longitude,
+            stops.last.lat,
+            stops.last.lng,
+          );
+          if (movedFromAlightM >= 65.0) {
+            final alightedName = stops.last.name;
+            _switchToLeg(_activeLegIndex + 1, widget.option.legs);
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Alighted at $alightedName • Now tracking next step toward ${widget.destName}.',
+                  ),
+                  duration: const Duration(seconds: 3),
+                ),
+              );
+            }
+          }
+        } else if (!hasNextLeg &&
+            pos.accuracy <= 90 &&
+            widget.destLat != null &&
+            widget.destLng != null &&
+            !_journeyArrived) {
+          final distFinal = Geolocator.distanceBetween(
+            pos.latitude,
+            pos.longitude,
+            widget.destLat!,
+            widget.destLng!,
+          );
+          if (distFinal <= 60.0) {
+            setState(() => _journeyArrived = true);
+          }
+        }
       }
     }
   }
@@ -931,12 +1012,15 @@ class _JourneyNavigationScreenState
       _phoneGpsVerified = false;
       _lastOnRouteGpsTime = null;
       _gpsOffRouteMeters = null;
+      _walkToStopPath = const [];
+      _stopDestArrivals = const [];
       _reachedStopTimestamps.clear();
       _departedStopTimestamps.clear();
       _trackingSourceLabel =
           autoDetected ? 'Auto-Boarded via Phone GPS' : 'Schedule + Live Sync';
     });
     _startLiveRoutePolling();
+    unawaited(_refreshRouteGeometries());
 
     final busLeg = widget.option.legs[busLegIdx];
     if (autoDetected && mounted) {
@@ -1021,18 +1105,34 @@ class _JourneyNavigationScreenState
     return 21.0;
   }
 
+  String _compassDirectionTo(
+      double fromLat, double fromLng, double toLat, double toLng) {
+    final dLng = (toLng - fromLng) * math.pi / 180.0;
+    final lat1 = fromLat * math.pi / 180.0;
+    final lat2 = toLat * math.pi / 180.0;
+    final y = math.sin(dLng) * math.cos(lat2);
+    final x = math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLng);
+    final bearing = (math.atan2(y, x) * 180.0 / math.pi + 360.0) % 360.0;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return dirs[((bearing + 22.5) / 45.0).floor() % 8];
+  }
+
   int _etaMinutesForStop(
     List<StopBrief> stops,
     int targetIdx, {
     required double speedKmh,
   }) {
     if (targetIdx <= _onBusStopIndex) return 0;
-    final meters = _remainingRouteMeters(stops, targetIdx);
-    if (meters <= 60) return 0;
+    final straightM = _remainingRouteMeters(stops, targetIdx);
+    if (straightM <= 60) return 0;
+    final isRail = _nextBusLeg?.isRail ?? false;
+    // Account for real Mumbai street curvature (1.24x bus vs 1.06x track) when GPS speed is blended
+    final curvedM = straightM * (isRail ? 1.06 : 1.24);
     final metersPerMin = (math.max(speedKmh, 5.5) * 1000.0) / 60.0;
-    final travelMin = meters / metersPerMin;
+    final travelMin = curvedM / metersPerMin;
     final intermediateStops = math.max(0, targetIdx - _onBusStopIndex - 1);
-    final dwellMin = intermediateStops * 0.35;
+    final dwellMin = intermediateStops * (isRail ? 0.30 : 0.42);
     return math.max(1, (travelMin + dwellMin).ceil());
   }
 
@@ -1092,6 +1192,34 @@ class _JourneyNavigationScreenState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (_journeyArrived) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.liveGreenBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.liveGreen, width: 1.5),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.celebration_rounded,
+                      color: AppColors.liveGreen, size: 24),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'You have arrived at ${widget.destName}!',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.liveGreen,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (!_boarded) ...[
             // PHASE 1: Live Walk to Boarding Stop + Approaching Bus Traffic
             Container(
@@ -1177,7 +1305,7 @@ class _JourneyNavigationScreenState
                   Text(
                     walkM <= 50
                         ? 'You are at the ${busLeg?.isRail == true ? 'station' : 'bus stop'}! ${busLeg?.operatorCode ?? ''} ${busLeg?.routeNumber ?? ''} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.'
-                        : 'Reach ${busLeg?.isRail == true ? 'station' : 'bus stop'} in ~$walkEtaMin min ($walkM m left). ${_activeVehicleWord(busLeg)} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.',
+                        : '${(_lastGpsPosition != null && (busLeg?.boardStop != null)) ? 'Head ${_compassDirectionTo(_lastGpsPosition!.latitude, _lastGpsPosition!.longitude, busLeg!.boardStop!.lat, busLeg.boardStop!.lng)} • ' : ''}Reach ${busLeg?.isRail == true ? 'station' : 'bus stop'} in ~$walkEtaMin min ($walkM m left). ${_activeVehicleWord(busLeg)} arriving in ~${_approachingBusEtaMin ?? busLeg?.etaMinutes ?? 5} min.',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.92),
                       fontSize: 13.5,
@@ -1260,9 +1388,137 @@ class _JourneyNavigationScreenState
                 otherVehicles: _liveRouteVehicles,
                 trafficLevel: _liveTrafficLevel,
                 showActiveVehicle: false,
+                highlightDestStopId: busLeg?.alightStop?.stopId,
                 customTitle: busLeg?.isRail == true
                     ? 'Walk to Station & Approaching Trains'
                     : 'Walk to Stop & Approaching Buses',
+              ),
+            ] else if (busLeg == null &&
+                widget.destLat != null &&
+                widget.destLng != null) ...[
+              const SizedBox(height: 12),
+              TransitRadarMap.corridor(
+                corridorStops: [
+                  StopBrief(
+                    stopId: 'walk-start',
+                    operatorCode: 'GPS',
+                    name: 'Your Location',
+                    lat: _lastGpsPosition?.latitude ?? widget.destLat!,
+                    lng: _lastGpsPosition?.longitude ?? widget.destLng!,
+                  ),
+                  StopBrief(
+                    stopId: 'final-dest',
+                    operatorCode: 'DEST',
+                    name: widget.destName,
+                    lat: widget.destLat!,
+                    lng: widget.destLng!,
+                  ),
+                ],
+                activeStopIndex: 0,
+                segmentFraction: 0.0,
+                userLat: _lastGpsPosition?.latitude,
+                userLng: _lastGpsPosition?.longitude,
+                walkPath: _walkToStopPath,
+                showActiveVehicle: false,
+                highlightDestStopId: 'final-dest',
+                customTitle: 'Final Walk to ${widget.destName}',
+              ),
+            ],
+            if (busLeg?.boardStop != null) ...[
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.departure_board_rounded,
+                              size: 18, color: AppColors.primaryDark),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              'Upcoming From ${busLeg!.boardStop!.name} → ${widget.destName}',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => context.push(
+                              '/stops/${busLeg.boardStop!.stopId}/arrivals',
+                              extra: {
+                                'stopName': busLeg.boardStop!.name,
+                                'destLat': widget.destLat ??
+                                    busLeg.alightStop?.lat,
+                                'destLng': widget.destLng ??
+                                    busLeg.alightStop?.lng,
+                                'destName': widget.destName,
+                              },
+                            ),
+                            style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact),
+                            child: const Text('All Buses →'),
+                          ),
+                        ],
+                      ),
+                      if (_stopDestArrivals.isEmpty)
+                        Text(
+                          'Recommended: ${busLeg.operatorCode ?? ''} ${busLeg.routeNumber ?? ''} arriving in ~${_approachingBusEtaMin ?? busLeg.etaMinutes ?? 5} min • Tap All Buses → to check every route here.',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textSecondary,
+                          ),
+                        )
+                      else
+                        for (final a in _stopDestArrivals)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: AppColors.liveGreenBg,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                children: [
+                                  OperatorBadge(
+                                    operatorCode: a.operatorCode,
+                                    routeNumber: a.routeNumber,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Get off: ${a.destinationStopName ?? widget.destName} • ${a.stopsToDestination ?? 1} stops (~${a.rideDurationMin ?? 5}m${a.destinationArrivalIst.isNotEmpty ? ', arr ${a.destinationArrivalIst}' : ''})',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'In ${a.etaMinutes}m\n${a.arrivalTimeIst}',
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: AppColors.liveGreen,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ] else if (busLeg != null) ...[
@@ -1280,6 +1536,7 @@ class _JourneyNavigationScreenState
                 roadPath: _busRoadPath,
                 otherVehicles: _liveRouteVehicles,
                 trafficLevel: _liveTrafficLevel,
+                highlightDestStopId: busLeg.alightStop?.stopId,
               ),
               const SizedBox(height: 12),
             ],
@@ -1388,6 +1645,13 @@ class _JourneyNavigationScreenState
       _lastTelemetrySentAt = null;
       _lastTelemetryStopIdx = null;
       _gpsOffRouteMeters = null;
+      _loadedArrivalsStopId = null;
+      _loadedRoadRouteId = null;
+      _lastWalkPathOrigin = null;
+      _busRoadPath = const [];
+      _walkToStopPath = const [];
+      _liveRouteVehicles = const [];
+      _stopDestArrivals = const [];
       _reachedStopTimestamps.clear();
       _departedStopTimestamps.clear();
     });

@@ -15,11 +15,17 @@ import 'package:tracker/shared/widgets/traffic_badge.dart';
 class ArrivalBoardScreen extends ConsumerStatefulWidget {
   final String stopId;
   final String stopName;
+  final double? initialDestLat;
+  final double? initialDestLng;
+  final String? initialDestName;
 
   const ArrivalBoardScreen({
     super.key,
     required this.stopId,
     required this.stopName,
+    this.initialDestLat,
+    this.initialDestLng,
+    this.initialDestName,
   });
 
   @override
@@ -36,10 +42,17 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
   String _selectedRouteFilter = 'ALL';
   final TextEditingController _filterCtrl = TextEditingController();
   String _filterQuery = '';
+  double? _destLat;
+  double? _destLng;
+  String? _destName;
+  bool _onlyToDest = true;
 
   @override
   void initState() {
     super.initState();
+    _destLat = widget.initialDestLat;
+    _destLng = widget.initialDestLng;
+    _destName = widget.initialDestName;
     _reload();
     _pollTimer = Timer.periodic(
       const Duration(seconds: 10),
@@ -62,8 +75,12 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
       });
     }
     try {
-      final board =
-          await ref.read(apiClientProvider).fetchStopArrivals(widget.stopId);
+      final board = await ref.read(apiClientProvider).fetchStopArrivals(
+            widget.stopId,
+            destLat: _destLat,
+            destLng: _destLng,
+            destName: _destName,
+          );
       if (mounted) {
         setState(() {
           _board = board;
@@ -88,7 +105,13 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
     final allUpcoming = _board?.arrivals ?? const [];
     final allPast = _board?.pastArrivals ?? const [];
 
+    final hasDest = (_destName != null && _destName!.isNotEmpty) ||
+        (_destLat != null && _destLng != null);
+
     bool matchesFilters(StopArrival item) {
+      if (hasDest && _onlyToDest && !item.servesDestination) {
+        return false;
+      }
       if (_selectedRouteFilter != 'ALL' &&
           item.routeNumber != _selectedRouteFilter) {
         return false;
@@ -97,11 +120,14 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
         final q = _filterQuery.toLowerCase();
         return item.routeNumber.toLowerCase().contains(q) ||
             item.headsign.toLowerCase().contains(q) ||
-            item.operatorCode.toLowerCase().contains(q);
+            item.operatorCode.toLowerCase().contains(q) ||
+            (item.destinationStopName ?? '').toLowerCase().contains(q);
       }
       return true;
     }
 
+    final destMatchCount =
+        allUpcoming.where((a) => a.servesDestination).length;
     final filteredUpcoming = allUpcoming.where(matchesFilters).toList();
     final filteredPast = allPast.where(matchesFilters).toList();
 
@@ -168,6 +194,120 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Destination Selection Bar for highlighting & filtering buses heading to user's target stop
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () async {
+                    final picked = await context.push<LocationResult>(
+                      '/search',
+                      extra: {'returnToCaller': true},
+                    );
+                    if (picked != null && mounted) {
+                      setState(() {
+                        _destLat = picked.lat;
+                        _destLng = picked.lng;
+                        _destName = picked.name;
+                        _onlyToDest = true;
+                      });
+                      _reload();
+                    }
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: hasDest
+                          ? AppColors.liveGreenBg
+                          : AppColors.primarySoft.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: hasDest
+                            ? AppColors.liveGreen.withValues(alpha: 0.45)
+                            : AppColors.primaryBorder,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          hasDest
+                              ? Icons.flag_rounded
+                              : Icons.alt_route_rounded,
+                          size: 17,
+                          color: hasDest
+                              ? AppColors.liveGreen
+                              : AppColors.primaryDark,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            hasDest
+                                ? 'Destination: ${_destName ?? 'Selected'} ($destMatchCount matching buses)'
+                                : 'Where are you going? Tap to highlight & filter buses for your destination',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              fontWeight: FontWeight.w800,
+                              color: hasDest
+                                  ? AppColors.liveGreen
+                                  : AppColors.primaryDark,
+                            ),
+                          ),
+                        ),
+                        if (hasDest)
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            icon: const Icon(Icons.close_rounded,
+                                size: 17, color: AppColors.textSecondary),
+                            tooltip: 'Clear destination filter',
+                            onPressed: () {
+                              setState(() {
+                                _destLat = null;
+                                _destLng = null;
+                                _destName = null;
+                              });
+                              _reload();
+                            },
+                          )
+                        else
+                          const Icon(Icons.chevron_right_rounded,
+                              size: 18, color: AppColors.primaryDark),
+                      ],
+                    ),
+                  ),
+                ),
+                if (hasDest) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilterChip(
+                        label: Text('Direct To $_destName ($destMatchCount)',
+                            style: const TextStyle(fontSize: 11.5)),
+                        selected: _onlyToDest,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (v) => setState(() => _onlyToDest = v),
+                      ),
+                      if (_destLat != null && _destLng != null)
+                        ActionChip(
+                          avatar: const Icon(Icons.swap_horiz_rounded, size: 15),
+                          label: const Text('All Hubs / 1-Transfer',
+                              style: TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => context.push(
+                            '/results',
+                            extra: {
+                              'destLat': _destLat,
+                              'destLng': _destLng,
+                              'destName': _destName ?? 'Destination',
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     ChoiceChip(
@@ -303,6 +443,17 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
                                   color: isPast
                                       ? const Color(0xFFF8FAFC)
                                       : Colors.white,
+                                  shape: item.servesDestination
+                                      ? RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(18),
+                                          side: BorderSide(
+                                            color: AppColors.liveGreen
+                                                .withValues(alpha: 0.7),
+                                            width: 1.6,
+                                          ),
+                                        )
+                                      : null,
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(18),
                                     onTap: () => context.push(
@@ -310,6 +461,14 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
                                       extra: {
                                         'stopId': widget.stopId,
                                         'routeNumber': item.routeNumber,
+                                        if (item.destinationStopId != null)
+                                          'destStopId': item.destinationStopId,
+                                        if ((item.destinationStopName ??
+                                                _destName) !=
+                                            null)
+                                          'destName':
+                                              item.destinationStopName ??
+                                                  _destName,
                                       },
                                     ),
                                     child: Padding(
@@ -325,6 +484,32 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
                                                   spacing: 6,
                                                   runSpacing: 6,
                                                   children: [
+                                                    if (item.servesDestination)
+                                                      Container(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                                horizontal: 8,
+                                                                vertical: 3),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: AppColors
+                                                              .liveGreenBg,
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(99),
+                                                        ),
+                                                        child: const Text(
+                                                          'GOES TO DESTINATION',
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                            color: AppColors
+                                                                .liveGreen,
+                                                          ),
+                                                        ),
+                                                      ),
                                                     OperatorBadge(
                                                       operatorCode:
                                                           item.operatorCode,
@@ -358,6 +543,21 @@ class _ArrivalBoardScreenState extends ConsumerState<ArrivalBoardScreen> {
                                                         : AppColors.textPrimary,
                                                   ),
                                                 ),
+                                                if (item.servesDestination &&
+                                                    item.destinationStopName !=
+                                                        null) ...[
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    'Get off at ${item.destinationStopName} • ${item.stopsToDestination ?? 1} stops (~${item.rideDurationMin ?? 5} min ride${item.destinationArrivalIst.isNotEmpty ? ' • Reaches ${item.destinationArrivalIst}' : ''})',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color:
+                                                          AppColors.liveGreen,
+                                                    ),
+                                                  ),
+                                                ],
                                                 const SizedBox(height: 3),
                                                 Text(
                                                   item.vehicleNumber != null
