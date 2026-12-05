@@ -599,13 +599,28 @@ _DEMO_STORE: Optional[InMemoryTransitStore] = None
 
 
 def initialize_demo_store() -> InMemoryTransitStore:
-    """Load real Mumbai GTFS zip if present (or auto-fetch it), else fall back to starter seed."""
-    from app.services.gtfs_store_loader import download_mumbai_gtfs, load_gtfs_zip_into_store
+    """Load compact Mumbai GTFS snapshot or raw zip if present (else auto-fetch/starter seed)."""
+    from app.services.gtfs_store_loader import (
+        download_mumbai_gtfs,
+        load_compact_gtfs_into_store,
+        load_gtfs_zip_into_store,
+    )
     from app.services.mumbai_rail_service import inject_mumbai_rail_and_metro_network
+
+    backend_root = Path(__file__).resolve().parents[2]
+    compact_path = backend_root / "data" / "mumbai_gtfs_compact.json.gz"
+    if compact_path.exists():
+        try:
+            loaded = load_compact_gtfs_into_store(compact_path)
+            if loaded.stops and loaded.routes:
+                inject_mumbai_rail_and_metro_network(loaded)
+                loaded.rebuild_indexes()
+                return loaded
+        except Exception as exc:
+            logger.warning("Failed loading compact GTFS snapshot %s (%s); falling back.", compact_path, exc)
 
     zip_path = Path(settings.gtfs_zip_path)
     if not zip_path.is_absolute():
-        backend_root = Path(__file__).resolve().parents[2]
         zip_path = backend_root / zip_path
 
     if not zip_path.exists() and settings.auto_fetch_mumbai_gtfs and settings.mumbai_gtfs_url:

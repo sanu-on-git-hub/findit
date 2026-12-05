@@ -59,6 +59,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   bool _modePromptOpen = false;
+  bool _hasAutoPromptedMode = false;
 
   @override
   void initState() {
@@ -196,7 +197,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         : ref.watch(homeNearbyStopsProvider(nearbyQuery));
 
     ref.listen<int>(locationModePromptTickProvider, (prev, next) {
-      if (next > (prev ?? 0)) {
+      if (next > (prev ?? 0) && !_hasAutoPromptedMode) {
+        _hasAutoPromptedMode = true;
         final label = ref.read(currentLocationProvider).valueOrNull?.label ??
             activePoint.label;
         WidgetsBinding.instance.addPostFrameCallback((_) {

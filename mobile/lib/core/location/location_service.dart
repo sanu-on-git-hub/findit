@@ -127,6 +127,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   bool _manualSelected = false;
   StreamSubscription<Position>? _refineSub;
   StreamSubscription<ServiceStatus>? _serviceStatusSub;
+  StreamSubscription<Position>? _passiveMoveSub;
   Timer? _refineTimer;
   DateTime? _lastFixAt;
 
@@ -147,6 +148,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   @override
   void dispose() {
     _stopRefinement();
+    _stopPassiveMoveWatch();
     _serviceStatusSub?.cancel();
     super.dispose();
   }
@@ -156,6 +158,45 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     _refineSub = null;
     _refineTimer?.cancel();
     _refineTimer = null;
+  }
+
+  void _stopPassiveMoveWatch() {
+    _passiveMoveSub?.cancel();
+    _passiveMoveSub = null;
+  }
+
+  void _startPassiveMoveWatch() {
+    if (kIsWeb) return;
+    _stopPassiveMoveWatch();
+    try {
+      _passiveMoveSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          distanceFilter: 150,
+        ),
+      ).listen(
+        (pos) async {
+          if (!mounted || _manualSelected) {
+            _stopPassiveMoveWatch();
+            return;
+          }
+          if (!_isWithinIndia(pos.latitude, pos.longitude)) return;
+          final current = state.valueOrNull;
+          if (current != null) {
+            final movedM = Geolocator.distanceBetween(
+              current.lat,
+              current.lng,
+              pos.latitude,
+              pos.longitude,
+            );
+            if (movedM < 120) return;
+          }
+          _lastFixAt = DateTime.now();
+          await _applyPosition(pos, resolveLabel: true);
+        },
+        onError: (_) => _stopPassiveMoveWatch(),
+      );
+    } catch (_) {}
   }
 
   Future<void> detectOnStartup() async {
@@ -199,11 +240,18 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
           if (e is PermissionDeniedException) rethrow;
         }
       }
+      try {
+        return await Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+          ),
+        ).first.timeout(const Duration(seconds: 5));
+      } catch (_) {}
       return null;
     }
 
     for (final (acc, secs) in const [
-      (LocationAccuracy.high, 8),
+      (LocationAccuracy.high, 7),
       (LocationAccuracy.low, 5),
     ]) {
       try {
@@ -220,6 +268,24 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
         }
       }
     }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        return await Geolocator.getCurrentPosition(
+          locationSettings: AndroidSettings(
+            accuracy: LocationAccuracy.medium,
+            forceLocationManager: true,
+            timeLimit: const Duration(seconds: 5),
+          ),
+        );
+      } catch (_) {}
+    }
+    try {
+      return await Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+        ),
+      ).first.timeout(const Duration(seconds: 5));
+    } catch (_) {}
     try {
       return await Geolocator.getLastKnownPosition();
     } catch (_) {
@@ -254,7 +320,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
     if (!mounted || _manualSelected || !_isWithinIndia(pos.latitude, pos.longitude)) {
       return;
     }
-    final isApprox = pos.accuracy > 400;
+    final isApprox = pos.accuracy > 1800;
     final accText = _formatAccuracy(pos.accuracy);
     final coordText =
         '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}';
@@ -366,6 +432,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   Future<void> detectCurrentLocation() async {
     _manualSelected = false;
     _stopRefinement();
+    _stopPassiveMoveWatch();
     final previous =
         state.valueOrNull ?? MumbaiPresetLocation.andheriEast;
     state = const AsyncValue.loading();
@@ -443,6 +510,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
       _lastFixAt = DateTime.now();
       await _applyPosition(pos, resolveLabel: true, emitPromptTick: true);
       _startPrecisionRefinement(pos);
+      _startPassiveMoveWatch();
     } on PermissionDeniedException {
       if (!mounted) return;
       state = AsyncValue.data(
@@ -485,6 +553,7 @@ class LocationController extends StateNotifier<AsyncValue<LatLngPoint>> {
   void selectPreset(LatLngPoint point, {bool promptTravelMode = true}) {
     _manualSelected = true;
     _stopRefinement();
+    _stopPassiveMoveWatch();
     state = AsyncValue.data(
       point.copyWith(
         isGps: false,

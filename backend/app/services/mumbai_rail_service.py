@@ -254,6 +254,7 @@ def inject_mumbai_rail_and_metro_network(
         ("Mumbai Central", 18.9707, 72.8195),
         ("Mahalaxmi", 18.9826, 72.8243),
         ("Lower Parel", 18.9958, 72.8303),
+        ("Prabhadevi", 19.0079, 72.8357),
         ("Dadar West", 19.0180, 72.8432),
         ("Matunga Road", 19.0273, 72.8464),
         ("Mahim", 19.0410, 72.8468),
@@ -263,6 +264,7 @@ def inject_mumbai_rail_and_metro_network(
         ("Vile Parle", 19.0994, 72.8438),
         ("Andheri", 19.1197, 72.8464),
         ("Jogeshwari", 19.1363, 72.8489),
+        ("Ram Mandir", 19.1516, 72.8501),
         ("Goregaon", 19.1646, 72.8493),
         ("Malad", 19.1870, 72.8484),
         ("Kandivali", 19.2041, 72.8515),
@@ -270,14 +272,16 @@ def inject_mumbai_rail_and_metro_network(
         ("Dahisar", 19.2500, 72.8594),
         ("Mira Road", 19.2813, 72.8562),
         ("Bhayandar", 19.3114, 72.8527),
+        ("Naigaon", 19.3516, 72.8465),
         ("Vasai Road", 19.3818, 72.8323),
+        ("Nallasopara", 19.4173, 72.8189),
         ("Virar", 19.4559, 72.8120),
     ]
     add_bidirectional_line(
         "WR",
         "WR-SLOW",
         wr_slow,
-        (2, 2, 2, 2, 3, 3, 4, 2, 3, 3, 3, 3, 3, 4, 3, 4, 3, 3, 4, 3, 4, 4, 7, 8),
+        (2, 2, 2, 2, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3, 4, 3, 2, 2, 3, 3, 4, 3, 4, 4, 4, 4, 4, 5),
         headway_minutes=5,
     )
 
@@ -320,11 +324,16 @@ def inject_mumbai_rail_and_metro_network(
             ("Borivali", 19.2291, 72.8573),
             ("Vasai Road", 19.3818, 72.8323),
             ("Virar", 19.4559, 72.8120),
+            ("Vaitarna", 19.5127, 72.8012),
+            ("Saphale", 19.5772, 72.8208),
+            ("Kelve Road", 19.6319, 72.7755),
             ("Palghar", 19.6967, 72.7699),
+            ("Umroli", 19.7478, 72.7618),
             ("Boisar", 19.8034, 72.7568),
+            ("Vangaon", 19.8732, 72.7536),
             ("Dahanu Road", 19.9901, 72.7429),
         ],
-        (7, 8, 15, 13, 18, 9, 26, 12, 16),
+        (7, 8, 15, 13, 18, 9, 8, 7, 6, 7, 6, 6, 7, 9),
         headway_minutes=45,
         route_name="WR Dahanu Road Shuttle Local",
     )
@@ -335,6 +344,9 @@ def inject_mumbai_rail_and_metro_network(
         ("Masjid", 18.9513, 72.8384),
         ("Sandhurst Road", 18.9609, 72.8405),
         ("Byculla", 18.9756, 72.8331),
+        ("Chinchpokli", 18.9866, 72.8323),
+        ("Currey Road", 18.9942, 72.8330),
+        ("Parel", 19.0085, 72.8375),
         ("Dadar Central", 19.0178, 72.8436),
         ("Matunga", 19.0278, 72.8502),
         ("Sion", 19.0462, 72.8632),
@@ -344,19 +356,22 @@ def inject_mumbai_rail_and_metro_network(
         ("Vikhroli", 19.1112, 72.9277),
         ("Kanjurmarg", 19.1286, 72.9288),
         ("Bhandup", 19.1425, 72.9378),
+        ("Nahur", 19.1544, 72.9465),
         ("Mulund", 19.1726, 72.9565),
         ("Thane", 19.1860, 72.9758),
         ("Kalwa", 19.1965, 72.9977),
         ("Mumbra", 19.1905, 73.0235),
         ("Diva", 19.1887, 73.0424),
+        ("Kopar", 19.2102, 73.0778),
         ("Dombivli", 19.2183, 73.0867),
+        ("Thakurli", 19.2254, 73.0994),
         ("Kalyan", 19.2352, 73.1306),
     ]
     add_bidirectional_line(
         "CR",
         "CR-SLOW",
         cr_slow,
-        (2, 2, 3, 7, 2, 3, 4, 3, 3, 4, 3, 3, 4, 4, 4, 5, 4, 7, 7),
+        (2, 2, 3, 2, 2, 2, 2, 2, 3, 4, 3, 3, 4, 3, 3, 2, 3, 4, 4, 5, 4, 4, 3, 3, 4),
         headway_minutes=5,
     )
     add_bidirectional_line(
@@ -370,11 +385,19 @@ def inject_mumbai_rail_and_metro_network(
             ("Thane", 19.1860, 72.9758),
             ("Dombivli", 19.2183, 73.0867),
             ("Kalyan", 19.2352, 73.1306),
+            ("Shahad", 19.2450, 73.1574),
+            ("Ambivli", 19.2673, 73.1731),
             ("Titwala", 19.2952, 73.2044),
+            ("Khadavli", 19.3596, 73.2226),
+            ("Vasind", 19.4036, 73.2683),
             ("Asangaon", 19.4404, 73.3095),
+            ("Atgaon", 19.4995, 73.3324),
+            ("Thansit", 19.5419, 73.3688),
+            ("Khardi", 19.5891, 73.3935),
+            ("Umbermali", 19.6227, 73.4285),
             ("Kasara", 19.6494, 73.4730),
         ],
-        (14, 7, 5, 14, 15, 7, 13, 20, 26),
+        (14, 7, 5, 14, 15, 7, 4, 4, 5, 7, 6, 7, 7, 6, 6, 5, 6),
         headway_minutes=20,
         route_name="CR Kasara Main Line Local",
     )
@@ -388,14 +411,56 @@ def inject_mumbai_rail_and_metro_network(
             ("Thane", 19.1860, 72.9758),
             ("Dombivli", 19.2183, 73.0867),
             ("Kalyan", 19.2352, 73.1306),
+            ("Vithalwadi", 19.2266, 73.1497),
+            ("Ulhasnagar", 19.2178, 73.1642),
             ("Ambernath", 19.2093, 73.1850),
             ("Badlapur", 19.1668, 73.2359),
+            ("Vangani", 19.1066, 73.2712),
+            ("Shelu", 19.0480, 73.2981),
+            ("Neral", 19.0269, 73.3186),
+            ("Bhivpuri Road", 18.9693, 73.3304),
             ("Karjat", 18.9107, 73.3235),
+            ("Palasdhari", 18.8825, 73.3347),
+            ("Kelavli", 18.8592, 73.3372),
+            ("Dolavli", 18.8384, 73.3396),
+            ("Lowjee", 18.8124, 73.3441),
             ("Khopoli", 18.7866, 73.3465),
         ],
-        (14, 7, 17, 14, 7, 9, 8, 30, 20),
+        (14, 7, 17, 14, 7, 3, 3, 4, 8, 8, 6, 5, 7, 7, 5, 4, 4, 4, 5),
         headway_minutes=20,
         route_name="CR Karjat–Khopoli Local",
+    )
+    add_bidirectional_line(
+        "CR",
+        "CR-DIVA-VASAI",
+        [
+            ("Diva", 19.1887, 73.0424),
+            ("Kopar", 19.2102, 73.0778),
+            ("Bhiwandi Road", 19.2661, 73.0596),
+            ("Kharbao", 19.3204, 72.9631),
+            ("Kaman Road", 19.3519, 72.9052),
+            ("Juchandra", 19.3666, 72.8758),
+            ("Vasai Road", 19.3818, 72.8323),
+        ],
+        (7, 11, 14, 10, 6, 7),
+        headway_minutes=45,
+        route_name="CR Diva – Bhiwandi – Vasai Road MEMU",
+    )
+    add_bidirectional_line(
+        "CR",
+        "CR-DIVA-PANVEL",
+        [
+            ("Diva", 19.1887, 73.0424),
+            ("Dativali", 19.1528, 73.0581),
+            ("Nilaje", 19.1235, 73.0762),
+            ("Taloja Panchnand", 19.0772, 73.0938),
+            ("Navade Road", 19.0425, 73.0964),
+            ("Kalamboli", 19.0195, 73.1032),
+            ("Panvel", 18.9894, 73.1204),
+        ],
+        (6, 6, 8, 6, 5, 6),
+        headway_minutes=45,
+        route_name="CR Diva – Taloja – Panvel MEMU",
     )
     add_bidirectional_line(
         "CR",
@@ -436,10 +501,15 @@ def inject_mumbai_rail_and_metro_network(
         headway_minutes=7,
     )
 
-    # 3. Harbour Line (HR): CSMT - Panvel & CSMT - Goregaon
+    # 3. Harbour Line (HR): CSMT - Panvel, CSMT - Goregaon & Nerul/Belapur - Uran
     hr_panvel = [
         ("CSMT", 18.9398, 72.8355),
+        ("Masjid", 18.9513, 72.8384),
+        ("Sandhurst Road", 18.9609, 72.8405),
         ("Dockyard Road", 18.9665, 72.8442),
+        ("Reay Road", 18.9778, 72.8437),
+        ("Cotton Green", 18.9862, 72.8434),
+        ("Sewri", 18.9985, 72.8548),
         ("Wadala Road", 19.0158, 72.8594),
         ("GTB Nagar", 19.0384, 72.8644),
         ("Chunabhatti", 19.0518, 72.8686),
@@ -455,14 +525,34 @@ def inject_mumbai_rail_and_metro_network(
         ("Seawoods", 19.0223, 73.0185),
         ("Belapur CBD", 19.0189, 73.0398),
         ("Kharghar", 19.0258, 73.0596),
+        ("Mansarovar", 19.0160, 73.0804),
+        ("Khandeshwar", 19.0076, 73.0954),
         ("Panvel", 18.9894, 73.1204),
     ]
     add_bidirectional_line(
         "HR",
         "HR-PANVEL",
         hr_panvel,
-        (5, 8, 4, 3, 3, 3, 3, 3, 3, 8, 2, 3, 4, 3, 4, 4, 9),
+        (2, 2, 3, 2, 2, 2, 3, 4, 3, 3, 3, 3, 3, 3, 8, 2, 3, 4, 3, 4, 4, 3, 3, 5),
         headway_minutes=8,
+    )
+    add_bidirectional_line(
+        "HR",
+        "HR-URAN",
+        [
+            ("Nerul", 19.0335, 73.0176),
+            ("Seawoods", 19.0223, 73.0185),
+            ("Bamandongri", 18.9693, 73.0252),
+            ("Kharkopar", 18.9522, 73.0124),
+            ("Gavan", 18.9401, 72.9905),
+            ("Shemtikhar", 18.9218, 72.9718),
+            ("Nhava Sheva", 18.9022, 72.9526),
+            ("Dronagiri", 18.8851, 72.9372),
+            ("Uran", 18.8770, 72.9286),
+        ],
+        (3, 8, 4, 4, 4, 4, 4, 4),
+        headway_minutes=30,
+        route_name="HR Nerul / Belapur – Kharkopar – Uran Line",
     )
 
     hr_west = [
@@ -475,19 +565,22 @@ def inject_mumbai_rail_and_metro_network(
         ("Santacruz", 19.0825, 72.8414),
         ("Vile Parle", 19.0994, 72.8438),
         ("Andheri", 19.1197, 72.8464),
+        ("Jogeshwari", 19.1363, 72.8489),
+        ("Ram Mandir", 19.1516, 72.8501),
         ("Goregaon", 19.1646, 72.8493),
     ]
     add_bidirectional_line(
         "HR",
         "HR-WEST",
         hr_west,
-        (13, 3, 4, 4, 3, 3, 3, 4, 8),
+        (13, 3, 4, 4, 3, 3, 3, 4, 4, 3, 3),
         headway_minutes=12,
     )
 
     # 4. Trans-Harbour Line (TH): Thane - Vashi / Panvel
     th_line = [
         ("Thane", 19.1860, 72.9758),
+        ("Digha Gaon", 19.1763, 72.9990),
         ("Airoli", 19.1583, 72.9994),
         ("Rabale", 19.1369, 73.0019),
         ("Ghansoli", 19.1182, 73.0033),
@@ -500,12 +593,13 @@ def inject_mumbai_rail_and_metro_network(
         "TH",
         "TH-VASHI",
         th_line,
-        (7, 3, 3, 3, 4, 3, 3),
+        (4, 3, 3, 3, 3, 4, 3, 3),
         headway_minutes=10,
     )
 
     th_panvel = [
         ("Thane", 19.1860, 72.9758),
+        ("Digha Gaon", 19.1763, 72.9990),
         ("Airoli", 19.1583, 72.9994),
         ("Rabale", 19.1369, 73.0019),
         ("Ghansoli", 19.1182, 73.0033),
@@ -516,13 +610,15 @@ def inject_mumbai_rail_and_metro_network(
         ("Seawoods", 19.0223, 73.0185),
         ("Belapur CBD", 19.0189, 73.0398),
         ("Kharghar", 19.0258, 73.0596),
+        ("Mansarovar", 19.0160, 73.0804),
+        ("Khandeshwar", 19.0076, 73.0954),
         ("Panvel", 18.9894, 73.1204),
     ]
     add_bidirectional_line(
         "TH",
         "TH-PANVEL",
         th_panvel,
-        (7, 3, 3, 3, 4, 4, 4, 3, 4, 4, 9),
+        (4, 3, 3, 3, 3, 4, 4, 4, 3, 4, 4, 3, 3, 5),
         headway_minutes=14,
     )
 

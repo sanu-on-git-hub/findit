@@ -1038,3 +1038,83 @@ def test_overpass_mirror_failover_unnamed_way_and_all_india_expansion(monkeypatc
     )
     assert any("Sample Locality Bus Stop" in s.name for s in auto_nearby.stops)
     assert any("Local Suburban Railway Station" in s.name for s in auto_nearby.stops)
+
+
+def test_compact_mumbai_gtfs_and_all_small_rail_halts() -> None:
+    from pathlib import Path
+    from app.services.gtfs_store_loader import load_compact_gtfs_into_store
+    from app.services.location_service import LocationService
+
+    compact_path = Path(__file__).resolve().parents[1] / "data" / "mumbai_gtfs_compact.json.gz"
+    assert compact_path.exists()
+
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = load_compact_gtfs_into_store(compact_path, now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+
+    assert len(store.stops) >= 9400
+    assert len(store.routes) >= 1700
+    for route in store.routes.values():
+        assert len(route.segment_minutes) == len(route.stop_ids) - 1, route.route_id
+
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+    loc = LocationService(repo)
+
+    khardi_nearby = loc.get_nearby_stops(
+        lat=19.1669,
+        lng=73.0467,
+        radius_m=500,
+        limit=10,
+        mode="bus",
+    )
+    assert any("Khardi Gaon" in s.name for s in khardi_nearby.stops)
+
+    for station in (
+        "Prabhadevi",
+        "Ram Mandir",
+        "Nahur",
+        "Digha Gaon",
+        "Bhiwandi Road",
+        "Kharkopar",
+        "Uran",
+        "Neral",
+        "Chinchpokli",
+        "Currey Road",
+    ):
+        matches = loc.search_locations(query=station, limit=10, mode="train").results
+        assert any(station.lower() in m.name.lower() for m in matches), station
+
+    # Small suburban halts plan direct rail journeys cleanly
+    ram_mandir_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1197, lng=72.8464),  # Andheri
+            destination=NamedCoordinate(lat=19.1520, lng=72.8495, name="Ram Mandir"),
+            mode="train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(ram_mandir_plan.one_way_options) >= 1
+
+    digha_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1862, lng=72.9759),  # Thane
+            destination=NamedCoordinate(lat=19.1744, lng=72.9922, name="Digha Gaon"),
+            mode="train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(digha_plan.one_way_options) >= 1
+
+    uran_plan = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.0338, lng=73.0181),  # Nerul
+            destination=NamedCoordinate(lat=18.8780, lng=72.9390, name="Uran"),
+            mode="train",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(uran_plan.one_way_options) >= 1
+
