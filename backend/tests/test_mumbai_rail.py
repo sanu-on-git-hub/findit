@@ -1161,3 +1161,62 @@ def test_compact_mumbai_gtfs_and_all_small_rail_halts() -> None:
     )
     assert len(uran_plan.one_way_options) >= 1
 
+
+def test_telemetry_loop_forward_tiebreak_and_coslat_projection() -> None:
+    from app.repositories.transit_repository import RouteRecord, StopRecord, deterministic_uuid
+
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)
+    store = build_mumbai_seed_store(now_utc=fixed_now)
+    # Build a loop/overlap route A -> B -> C -> D where D is 40m from A->B
+    s_ids = [deterministic_uuid(f"loop:{i}") for i in range(4)]
+    coords = [
+        ("Loop Start A", 19.1200, 72.8500),
+        ("Loop Mid B", 19.1260, 72.8560),
+        ("Loop Turn C", 19.1260, 72.8505),
+        ("Loop End D", 19.1203, 72.8503),
+    ]
+    for sid, (nm, lat, lng) in zip(s_ids, coords):
+        store.stops[sid] = StopRecord(
+            id=sid,
+            operator_code="BEST",
+            external_id=sid[:8],
+            name=nm,
+            lat=lat,
+            lng=lng,
+        )
+    rid = deterministic_uuid("route:loop-test")
+    store.routes[rid] = RouteRecord(
+        id=rid,
+        operator_code="BEST",
+        external_id="LOOP-1",
+        route_number="LOOP-1",
+        route_name="Circular Test",
+        direction_name="Loop",
+        stop_ids=tuple(s_ids),
+        segment_minutes=(4, 4, 4),
+        headway_minutes=15,
+    )
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+
+    # Ping mid-way along C -> D first so vehicle progresses to final segment (next_stop = D)
+    rec1 = repo.upsert_live_vehicle_telemetry(
+        route_id=rid, lat=19.1235, lng=72.8504, speed_kmh=24.0, vehicle_number="LOOP-VEH"
+    )
+    assert rec1 is not None
+    assert rec1.next_stop_id == s_ids[3]
+
+    # Now ping near A/D (within 35m of segment A->B too): forward tie-break must keep it on final segment!
+    rec2 = repo.upsert_live_vehicle_telemetry(
+        route_id=rid, lat=19.1202, lng=72.8502, speed_kmh=22.0, vehicle_number="LOOP-VEH"
+    )
+    assert rec2 is not None
+    assert rec2.next_stop_id == s_ids[3]
+    positions = arrival.compute_live_route_positions(store.routes[rid], now_utc=rec2.recorded_at)
+    crowd_pos = next(v for v in positions if v.tracking_mode == "live_gps")
+    assert crowd_pos.current_stop_id == s_ids[2]
+    assert crowd_pos.next_stop_id == s_ids[3]
+    assert crowd_pos.progress_percent is not None and crowd_pos.progress_percent >= 90
+
+

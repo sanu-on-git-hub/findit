@@ -50,6 +50,7 @@ class _JourneyNavigationScreenState
   double _segmentFraction = 0.0;
   bool _isMovingBetweenStops = false;
   final Map<int, DateTime> _reachedStopTimestamps = {};
+  final Map<int, DateTime> _departedStopTimestamps = {};
 
   // Walk tracking state
   double? _initialWalkMeters;
@@ -59,6 +60,10 @@ class _JourneyNavigationScreenState
   Position? _lastGpsPosition;
   DateTime? _lastGpsTime;
   DateTime? _lastOnRouteGpsTime;
+  DateTime? _lastTelemetrySentAt;
+  int? _lastTelemetryStopIdx;
+  bool _phoneGpsVerified = false;
+  double _actualTraveledMeters = 0.0;
   double _liveSpeedKmh = 0;
   double _smoothedSpeedKmh = 0;
   double? _gpsOffRouteMeters;
@@ -292,7 +297,7 @@ class _JourneyNavigationScreenState
       _gpsSub = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
-          distanceFilter: 5,
+          distanceFilter: 3,
         ),
       ).listen(_onGpsPosition, onError: (_) {});
     } catch (_) {}
@@ -326,8 +331,18 @@ class _JourneyNavigationScreenState
   }
 
   Future<void> _pushTelemetryPing(
-      JourneyLeg busLeg, double lat, double lng, double speedKmh) async {
+      JourneyLeg busLeg, double lat, double lng, double speedKmh,
+      {bool force = false}) async {
     if (busLeg.routeId == null) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastTelemetryStopIdx == _onBusStopIndex &&
+        _lastTelemetrySentAt != null &&
+        now.difference(_lastTelemetrySentAt!).inSeconds < 5) {
+      return;
+    }
+    _lastTelemetrySentAt = now;
+    _lastTelemetryStopIdx = _onBusStopIndex;
     try {
       await ref.read(apiClientProvider).sendVehicleTelemetry(
             routeId: busLeg.routeId!,
@@ -344,20 +359,26 @@ class _JourneyNavigationScreenState
     final now = DateTime.now();
     final currentLeg = widget.option.legs[_activeLegIndex];
     double instSpeedKmh =
-        pos.speed.isFinite && pos.speed > 0.6 ? pos.speed * 3.6 : 0.0;
+        pos.speed.isFinite && pos.speed > 0.4 ? pos.speed * 3.6 : 0.0;
+    double movedM = 0.0;
+    final maxCap = currentLeg.isRail ? 145.0 : 95.0;
 
-    if (instSpeedKmh <= 0.0 && _lastGpsPosition != null && _lastGpsTime != null) {
+    if (_lastGpsPosition != null && _lastGpsTime != null) {
       final dtSec = now.difference(_lastGpsTime!).inMilliseconds / 1000.0;
-      if (dtSec >= 2.0) {
-        final movedM = Geolocator.distanceBetween(
+      if (dtSec >= 1.2) {
+        movedM = Geolocator.distanceBetween(
           _lastGpsPosition!.latitude,
           _lastGpsPosition!.longitude,
           pos.latitude,
           pos.longitude,
         );
-        if (movedM >= 6.0) {
-          final maxCap = currentLeg.isRail ? 145.0 : 95.0;
-          instSpeedKmh = math.min(maxCap, (movedM / dtSec) * 3.6);
+        final impliedKmh = (movedM / dtSec) * 3.6;
+        // Reject impossible GPS teleport spikes from weak cell/Wi-Fi jumps
+        if (pos.accuracy > 55 && impliedKmh > maxCap * 1.45 && movedM > 250) {
+          return;
+        }
+        if (instSpeedKmh <= 0.4 && movedM >= 5.0) {
+          instSpeedKmh = math.min(maxCap, impliedKmh);
         }
       }
     }
@@ -365,12 +386,20 @@ class _JourneyNavigationScreenState
     setState(() {
       _lastGpsPosition = pos;
       _lastGpsTime = now;
-      if (!_simulatingRide && instSpeedKmh > 0.5) {
-        _liveSpeedKmh = instSpeedKmh;
-        _smoothedSpeedKmh = _smoothedSpeedKmh > 0
-            ? (_smoothedSpeedKmh * 0.65 + instSpeedKmh * 0.35)
-            : instSpeedKmh;
-        _updateTrafficFromSpeed(_smoothedSpeedKmh, isRail: currentLeg.isRail);
+      if (pos.accuracy <= 100 && movedM >= 6.0 && movedM <= 400.0) {
+        _actualTraveledMeters += movedM;
+      }
+      if (!_simulatingRide) {
+        if (instSpeedKmh > 0.5) {
+          _liveSpeedKmh = instSpeedKmh;
+          _smoothedSpeedKmh = _smoothedSpeedKmh > 0
+              ? (_smoothedSpeedKmh * 0.65 + instSpeedKmh * 0.35)
+              : instSpeedKmh;
+          _updateTrafficFromSpeed(_smoothedSpeedKmh, isRail: currentLeg.isRail);
+        } else if (movedM < 3.0 && _boarded && pos.accuracy <= 60) {
+          _liveSpeedKmh = 0.0;
+          _smoothedSpeedKmh = _smoothedSpeedKmh * 0.4;
+        }
       }
     });
 
@@ -378,19 +407,31 @@ class _JourneyNavigationScreenState
       final targetStop = currentLeg.isBus
           ? currentLeg.boardStop
           : _nextBusLeg?.boardStop;
-      if (targetStop != null) {
+      final destLat = targetStop?.lat ?? widget.destLat;
+      final destLng = targetStop?.lng ?? widget.destLng;
+      if (destLat != null && destLng != null) {
         final distM = Geolocator.distanceBetween(
           pos.latitude,
           pos.longitude,
-          targetStop.lat,
-          targetStop.lng,
+          destLat,
+          destLng,
         );
-        if (distM < 8000) {
+        if (distM < 12000) {
           setState(() {
             _liveWalkMeters = distM;
             _initialWalkMeters = math.max(_initialWalkMeters ?? distM, distM);
           });
         }
+      }
+
+      // Auto-board detection: if phone GPS moves cleanly along the upcoming bus/rail corridor at ride speed
+      final upcomingBus = _nextBusLeg;
+      if (upcomingBus != null &&
+          !_simulatingRide &&
+          pos.accuracy <= 140 &&
+          _isAutoBoardCandidate(pos.latitude, pos.longitude, upcomingBus,
+              speedKmh: _smoothedSpeedKmh > 0 ? _smoothedSpeedKmh : instSpeedKmh)) {
+        _boardBusNow(autoDetected: true);
       }
       return;
     }
@@ -418,6 +459,44 @@ class _JourneyNavigationScreenState
     }
   }
 
+  bool _isAutoBoardCandidate(
+    double lat,
+    double lng,
+    JourneyLeg busLeg, {
+    required double speedKmh,
+  }) {
+    final stops = _stopsForBusLeg(busLeg);
+    if (stops.length < 2) return false;
+    final boardDist =
+        Geolocator.distanceBetween(lat, lng, stops.first.lat, stops.first.lng);
+    // Moving steadily along corridor (>= 11 km/h) or already shifted clearly past Stop 0 -> Stop 1
+    if (speedKmh < 10.5 && boardDist <= 95.0) return false;
+    double minDist = double.infinity;
+    int bestSeg = 0;
+    double bestT = 0.0;
+    for (int i = 0; i < stops.length - 1; i++) {
+      final a = stops[i];
+      final b = stops[i + 1];
+      final midLat = (a.lat + b.lat) / 2.0;
+      final d = math.min(
+        Geolocator.distanceBetween(lat, lng, a.lat, a.lng),
+        math.min(
+          Geolocator.distanceBetween(lat, lng, b.lat, b.lng),
+          Geolocator.distanceBetween(lat, lng, midLat, (a.lng + b.lng) / 2.0),
+        ),
+      );
+      if (d < minDist) {
+        minDist = d;
+        bestSeg = i;
+        final segLen = math.max(50.0, _distanceMetersBetweenStops(a, b));
+        final dFromA = Geolocator.distanceBetween(lat, lng, a.lat, a.lng);
+        bestT = (dFromA / segLen).clamp(0.0, 1.0);
+      }
+    }
+    final threshold = busLeg.isRail ? 320.0 : 210.0;
+    return minDist <= threshold && (bestSeg >= 1 || (bestT >= 0.25 && speedKmh >= 9.0));
+  }
+
   /// Projects a live coordinate onto the bus leg's ordered stop corridor.
   /// Returns true if the coordinate is close enough to belong to this route.
   bool _snapCoordinatesToCorridor(
@@ -432,8 +511,12 @@ class _JourneyNavigationScreenState
     final stops = _stopsForBusLeg(busLeg);
     if (stops.isEmpty) return false;
 
-    final startIdx =
-        (allowBackwardSnap || _lastOnRouteGpsTime == null) ? 0 : _onBusStopIndex;
+    final bool firstVerifiedPhoneSnap = isLocalGps && !_phoneGpsVerified;
+    final startIdx = (allowBackwardSnap ||
+            firstVerifiedPhoneSnap ||
+            _lastOnRouteGpsTime == null)
+        ? 0
+        : _onBusStopIndex;
 
     int nearestStopIdx = startIdx;
     double nearestStopDist = double.infinity;
@@ -517,6 +600,7 @@ class _JourneyNavigationScreenState
       if (isLocalGps) {
         _gpsOffRouteMeters = null;
         _lastOnRouteGpsTime = DateTime.now();
+        _phoneGpsVerified = true;
         final accLabel =
             accuracyM != null && accuracyM > 0 ? ' (±${accuracyM.round()} m)' : '';
         _trackingSourceLabel = 'Phone GPS Live$accLabel';
@@ -525,12 +609,22 @@ class _JourneyNavigationScreenState
             'Crowd ${_activeVehicleWord(busLeg)} Telemetry';
       }
 
+      final canReanchor = firstVerifiedPhoneSnap && (accuracyM == null || accuracyM <= 150);
       if (newStopIdx > _onBusStopIndex ||
           (newStopIdx == _onBusStopIndex && newFrac >= _segmentFraction) ||
-          allowBackwardSnap) {
+          allowBackwardSnap ||
+          canReanchor) {
+        final now = DateTime.now();
+        if (newStopIdx > _onBusStopIndex) {
+          for (int k = _onBusStopIndex; k < newStopIdx; k++) {
+            _departedStopTimestamps.putIfAbsent(k, () => now);
+          }
+        } else if (newMoving && newFrac >= 0.12) {
+          _departedStopTimestamps.putIfAbsent(newStopIdx, () => now);
+        }
         _onBusStopIndex = newStopIdx;
         for (int i = 0; i <= newStopIdx; i++) {
-          _reachedStopTimestamps.putIfAbsent(i, () => DateTime.now());
+          _reachedStopTimestamps.putIfAbsent(i, () => now);
         }
         _segmentFraction = newFrac;
         _isMovingBetweenStops = newMoving;
@@ -574,9 +668,15 @@ class _JourneyNavigationScreenState
     if (newIndex < 0 || newIndex >= stops.length) return;
 
     setState(() {
+      final now = DateTime.now();
+      if (newIndex > _onBusStopIndex) {
+        for (int k = _onBusStopIndex; k < newIndex; k++) {
+          _departedStopTimestamps.putIfAbsent(k, () => now);
+        }
+      }
       _onBusStopIndex = newIndex;
       for (int i = 0; i <= newIndex; i++) {
-        _reachedStopTimestamps.putIfAbsent(i, () => DateTime.now());
+        _reachedStopTimestamps.putIfAbsent(i, () => now);
       }
       _segmentFraction = movingBetween && newIndex < stops.length - 1 ? 0.15 : 0.0;
       _isMovingBetweenStops = movingBetween && newIndex < stops.length - 1;
@@ -745,7 +845,7 @@ class _JourneyNavigationScreenState
     );
   }
 
-  void _boardBusNow() {
+  void _boardBusNow({bool autoDetected = false}) {
     int busLegIdx = _activeLegIndex;
     if (!widget.option.legs[busLegIdx].isBus) {
       final found = widget.option.legs
@@ -761,13 +861,27 @@ class _JourneyNavigationScreenState
       _segmentFraction = 0.0;
       _isMovingBetweenStops = false;
       _alarmFired = false;
+      _phoneGpsVerified = false;
       _lastOnRouteGpsTime = null;
       _gpsOffRouteMeters = null;
-      _trackingSourceLabel = 'Schedule + Live Sync';
+      _reachedStopTimestamps.clear();
+      _departedStopTimestamps.clear();
+      _trackingSourceLabel =
+          autoDetected ? 'Auto-Boarded via Phone GPS' : 'Schedule + Live Sync';
     });
     _startLiveRoutePolling();
 
     final busLeg = widget.option.legs[busLegIdx];
+    if (autoDetected && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Auto-boarded ${busLeg.operatorCode ?? ''} ${busLeg.routeNumber ?? ''} — live stop tracking active.',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
     final stops = _stopsForBusLeg(busLeg);
     if (_lastGpsPosition != null) {
       final matched = _snapCoordinatesToCorridor(
@@ -785,12 +899,19 @@ class _JourneyNavigationScreenState
           _lastGpsPosition!.latitude,
           _lastGpsPosition!.longitude,
           _effectiveBusSpeedKmh,
+          force: true,
         );
         return;
       }
     }
     if (stops.isNotEmpty) {
-      _pushTelemetryPing(busLeg, stops.first.lat, stops.first.lng, _effectiveBusSpeedKmh);
+      _pushTelemetryPing(
+        busLeg,
+        stops.first.lat,
+        stops.first.lng,
+        _effectiveBusSpeedKmh,
+        force: true,
+      );
     }
   }
 
@@ -1173,11 +1294,66 @@ class _JourneyNavigationScreenState
       _isMovingBetweenStops = false;
       _alarmFired = false;
       _simulatingRide = false;
+      _phoneGpsVerified = false;
       _lastOnRouteGpsTime = null;
+      _lastTelemetrySentAt = null;
+      _lastTelemetryStopIdx = null;
       _gpsOffRouteMeters = null;
+      _reachedStopTimestamps.clear();
+      _departedStopTimestamps.clear();
     });
     _initWalkBaseline();
     _startLiveRoutePolling();
+  }
+
+  String _formatDistanceLabel(double meters) {
+    if (meters < 950) return '${meters.round()} m';
+    return '${(meters / 1000.0).toStringAsFixed(1)} km';
+  }
+
+  Widget _telemetryTile(String label, String value, String sub) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.78),
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            sub,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.85),
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildInsideBusHeader(JourneyLeg busLeg, List<StopBrief> stops) {
@@ -1209,6 +1385,22 @@ class _JourneyNavigationScreenState
             speedKmh: _effectiveBusSpeedKmh,
           )
         : 0;
+    final nextClock = DateFormat('HH:mm')
+        .format(DateTime.now().add(Duration(minutes: nextEtaMin)));
+    double totalRouteM = 0.0;
+    for (int k = 0; k < stops.length - 1; k++) {
+      totalRouteM += _distanceMetersBetweenStops(stops[k], stops[k + 1]);
+    }
+    final double coveredRouteM = math.max(
+      0.0,
+      math.min(totalRouteM, totalRouteM - distToDestM),
+    );
+    final double coveredKm =
+        math.max(_actualTraveledMeters, coveredRouteM) / 1000.0;
+    final bool hasFollowingLeg =
+        _activeLegIndex < widget.option.legs.length - 1;
+    final JourneyLeg? followingLeg =
+        hasFollowingLeg ? widget.option.legs[_activeLegIndex + 1] : null;
     final progressPct = stops.length > 1
         ? (((_onBusStopIndex + (_isMovingBetweenStops ? _segmentFraction : 0.0)) /
                     (stops.length - 1)) *
@@ -1323,13 +1515,100 @@ class _JourneyNavigationScreenState
           Text(
             stopsLeft == 0
                 ? 'Please get off the ${vehicleLabel.toLowerCase()} now.'
-                : '$currentStatusLine\n$stopsLeft ${stopNoun}s left • ${(distToDestM / 1000).toStringAsFixed(1)} km left • $progressPct% done • $_trackingSourceLabel',
+                : '$currentStatusLine\n$_trackingSourceLabel',
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.92),
-              fontSize: 12.8,
+              fontSize: 12.5,
               height: 1.38,
             ),
           ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _telemetryTile(
+                  'LIVE SPEED',
+                  '${_effectiveBusSpeedKmh.round()} km/h',
+                  _phoneGpsVerified ? 'GPS Locked' : 'Schedule Sync',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _telemetryTile(
+                  stopsLeft == 0 ? 'STATUS' : 'NEXT ${stopNoun.toUpperCase()}',
+                  stopsLeft == 0
+                      ? 'Arrived'
+                      : (nextStop?.name ?? '-'),
+                  stopsLeft == 0
+                      ? 'Get off now'
+                      : '${_formatDistanceLabel(nextSegLeftM.toDouble())} • ${nextEtaMin}m ($nextClock)',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _telemetryTile(
+                  'PROGRESS',
+                  '${_onBusStopIndex + 1}/${stops.length} ${stopNoun}s',
+                  '$stopsLeft left • $progressPct% done',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _telemetryTile(
+                  'DISTANCE',
+                  '${(distToDestM / 1000).toStringAsFixed(1)} km left',
+                  '${coveredKm.toStringAsFixed(1)} km covered',
+                ),
+              ),
+            ],
+          ),
+          if (stopsLeft <= 1 && followingLeg != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.transfer_within_a_station_rounded,
+                      color: Colors.white, size: 17),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      followingLeg.isBus
+                          ? 'Next leg: ${followingLeg.operatorCode} ${followingLeg.routeNumber} → ${followingLeg.alightStop?.name ?? widget.destName}'
+                          : 'Next leg: Walk ${followingLeg.distanceM ?? 100} m to ${followingLeg.toName ?? widget.destName}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: AppColors.primaryDark,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    onPressed: () =>
+                        _switchToLeg(_activeLegIndex + 1, widget.option.legs),
+                    child: const Text('Start Next',
+                        style: TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_gpsOffRouteMeters != null && !_simulatingRide) ...[
             const SizedBox(height: 8),
             Container(
@@ -1655,9 +1934,11 @@ class _JourneyNavigationScreenState
                                         ),
                                       ),
                                       if (isDestination)
-                                        const Text(
-                                          'YOUR DESTINATION • GET OFF HERE',
-                                          style: TextStyle(
+                                        Text(
+                                          isCurrent
+                                              ? 'YOUR DESTINATION • GET OFF HERE NOW'
+                                              : 'GET OFF HERE • ${_formatDistanceLabel(distM)} • $etaMin min ($clockText)',
+                                          style: const TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w800,
                                             color: AppColors.primaryDark,
@@ -1684,7 +1965,7 @@ class _JourneyNavigationScreenState
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                '${_activeVehicleWord(busLeg)} departed ${timeFmt.format(reachedAt())} • Moving ${(_segmentFraction * 100).round()}% to ${stops[idx + 1].name} (${_effectiveBusSpeedKmh.round()} km/h)',
+                                                '${_activeVehicleWord(busLeg)} departed ${timeFmt.format(_departedStopTimestamps[idx] ?? reachedAt())} • Moving ${(_segmentFraction * 100).round()}% to ${stops[idx + 1].name} (${_effectiveBusSpeedKmh.round()} km/h)',
                                                 style: const TextStyle(
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w700,
@@ -1707,17 +1988,21 @@ class _JourneyNavigationScreenState
                                             ],
                                           ),
                                         )
-                                      else if (idx == 0 && isPassed)
-                                        const Text(
-                                          'Boarded here',
-                                          style: TextStyle(
+                                      else if (isPassed)
+                                        Text(
+                                          idx == 0
+                                              ? 'Boarded here · Left ${timeFmt.format(_departedStopTimestamps[idx] ?? reachedAt())}'
+                                              : _departedStopTimestamps.containsKey(idx)
+                                                  ? 'Reached ${timeFmt.format(reachedAt())} · Left ${timeFmt.format(_departedStopTimestamps[idx]!)}'
+                                                  : 'Passed at ${timeFmt.format(reachedAt())}',
+                                          style: const TextStyle(
                                             fontSize: 11,
                                             color: AppColors.textSecondary,
                                           ),
                                         )
-                                      else if (!isPassed)
+                                      else
                                         Text(
-                                          '${(distM / 1000).toStringAsFixed(1)} km ahead',
+                                          '${_formatDistanceLabel(distM)} ahead • in ${idx - _onBusStopIndex} ${busLeg.isRail ? 'station' : 'stop'}${idx - _onBusStopIndex == 1 ? '' : 's'}',
                                           style: const TextStyle(
                                             fontSize: 11,
                                             color: AppColors.textSecondary,

@@ -2,6 +2,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 from pathlib import Path
 from typing import Any, Optional
 from uuid import NAMESPACE_URL, uuid5
@@ -802,9 +803,23 @@ class TransitRepository:
         if route is None:
             return None
 
-        # Project live coordinate onto every ordered segment to find true forward position along route
+        # Project live coordinate onto every ordered segment with cos(lat) scaling + forward tie-break
+        vid = deterministic_uuid(f"crowd:{route_id}:{vehicle_number}")
+        now = datetime.now(timezone.utc)
+        prev_idx = 0
+        for existing in self.store.vehicles_by_route.get(route_id, ()):
+            if (
+                existing.vehicle_id == vid
+                and (now - existing.recorded_at).total_seconds() <= 300
+                and existing.next_stop_id in route.stop_ids
+            ):
+                prev_idx = max(0, route.stop_ids.index(existing.next_stop_id) - 1)
+                break
+
+        cos_lat = math.cos(math.radians(lat))
         best_seg_idx = 0
         best_t = 0.0
+        best_score = float("inf")
         best_perp_dist = float("inf")
         n_stops = len(route.stop_ids)
         for idx in range(max(0, n_stops - 1)):
@@ -812,16 +827,25 @@ class TransitRepository:
             f_stop = self.store.stops.get(route.stop_ids[idx + 1])
             if c_stop is None or f_stop is None:
                 continue
-            vx = f_stop.lng - c_stop.lng
+            vx = (f_stop.lng - c_stop.lng) * cos_lat
             vy = f_stop.lat - c_stop.lat
             denom = vx * vx + vy * vy
             t = 0.0
             if denom > 1e-12:
-                t = max(0.0, min(1.0, ((lng - c_stop.lng) * vx + (lat - c_stop.lat) * vy) / denom))
-            proj_lat = c_stop.lat + t * vy
-            proj_lng = c_stop.lng + t * vx
+                t = max(
+                    0.0,
+                    min(
+                        1.0,
+                        (((lng - c_stop.lng) * cos_lat) * vx + (lat - c_stop.lat) * vy) / denom,
+                    ),
+                )
+            proj_lat = c_stop.lat + t * (f_stop.lat - c_stop.lat)
+            proj_lng = c_stop.lng + t * (f_stop.lng - c_stop.lng)
             perp = haversine_distance_m(lat, lng, proj_lat, proj_lng)
-            if perp < best_perp_dist:
+            # Soft penalty on backward segments when a loop/bidirectional route visits nearby stops
+            score = perp + (75.0 if idx < prev_idx else 0.0)
+            if score < best_score:
+                best_score = score
                 best_perp_dist = perp
                 best_seg_idx = idx
                 best_t = t
@@ -859,8 +883,6 @@ class TransitRepository:
         )
         eta_min = max(1, round((road_dist_km / eff_speed) * 60.0))
 
-        now = datetime.now(timezone.utc)
-        vid = deterministic_uuid(f"crowd:{route_id}:{vehicle_number}")
         record = LiveVehicleRecord(
             vehicle_id=vid,
             operator_code=route.operator_code,

@@ -386,13 +386,21 @@ class ArrivalEngine:
             curr_idx = max(0, next_idx - 1)
             curr_stop = self.repo.get_stop(route.stop_ids[curr_idx]) or stops[0]
             next_stop = self.repo.get_stop(rec.next_stop_id) or stops[-1]
-            # Project GPS coordinate onto active segment for exact progress & speed-aware ETA
-            vx = next_stop.lng - curr_stop.lng
+            # Project GPS coordinate onto active segment with cos(lat) scaling for exact progress & ETA
+            cos_lat = math.cos(math.radians(rec.lat))
+            vx = (next_stop.lng - curr_stop.lng) * cos_lat
             vy = next_stop.lat - curr_stop.lat
             denom = vx * vx + vy * vy
             frac = 0.0
             if denom > 1e-12:
-                frac = min(1.0, max(0.0, ((rec.lng - curr_stop.lng) * vx + (rec.lat - curr_stop.lat) * vy) / denom))
+                frac = min(
+                    1.0,
+                    max(
+                        0.0,
+                        (((rec.lng - curr_stop.lng) * cos_lat) * vx + (rec.lat - curr_stop.lat) * vy)
+                        / denom,
+                    ),
+                )
 
             seg_min = route.segment_minutes[curr_idx] if curr_idx < len(route.segment_minutes) else 5
             seg_km = max(0.2, (haversine_distance_m(curr_stop.lat, curr_stop.lng, next_stop.lat, next_stop.lng) / 1000.0) * 1.15)
