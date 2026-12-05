@@ -2,11 +2,11 @@ import math
 
 EARTH_RADIUS_M = 6_371_000.0
 
-# Mumbai Metropolitan Region (MMR) sanity bounding box
-MMR_MIN_LAT = 18.85
-MMR_MAX_LAT = 19.45
-MMR_MIN_LNG = 72.75
-MMR_MAX_LNG = 73.25
+# Mumbai Metropolitan Region (MMR) sanity bounding box (Alibaug-Uran to Dahanu-Palghar, Arabian Sea to Karjat/Kasara/Khopoli)
+MMR_MIN_LAT = 18.60
+MMR_MAX_LAT = 20.05
+MMR_MIN_LNG = 72.65
+MMR_MAX_LNG = 73.60
 
 
 def haversine_distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:

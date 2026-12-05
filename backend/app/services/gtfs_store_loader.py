@@ -6,6 +6,7 @@ import io
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any, Optional
 import zipfile
 
@@ -107,6 +108,196 @@ def download_mumbai_gtfs(url: str, dest_path: Path, timeout_sec: float = 25.0) -
     except Exception as exc:
         logger.warning("Could not download GTFS from %s: %s", url, exc)
         return False
+
+
+def _normalize_stop_phrase(text: str) -> str:
+    cleaned = re.sub(r"\((up|down|e|w|east|west)\)", " ", (text or "").lower())
+    cleaned = re.sub(r"\b(vai|via)\b.*$", " ", cleaned)
+    cleaned = re.sub(r"\b(rly\.?\s*stn\.?|railway\s+station|bus\s+stn\.?|stn\.?)\b", " station ", cleaned)
+    cleaned = re.sub(r"\b(depot|agar)\b", " depot ", cleaned)
+    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _match_gtfs_stop_id(
+    phrase: str,
+    op_code: str,
+    op_exact: dict[tuple[str, str], str],
+    global_exact: dict[str, str],
+    stops_by_op: dict[str, list[tuple[str, str]]],
+) -> Optional[str]:
+    norm = _normalize_stop_phrase(phrase)
+    if not norm or len(norm) < 3:
+        return None
+    if (op_code, norm) in op_exact:
+        return op_exact[(op_code, norm)]
+    # Substring match within same operator (prefer shortest close stop name)
+    best_sid: Optional[str] = None
+    best_len = 999
+    for sid, snorm in stops_by_op.get(op_code, ()):
+        if (norm in snorm or snorm in norm) and abs(len(snorm) - len(norm)) < best_len:
+            best_sid = sid
+            best_len = abs(len(snorm) - len(norm))
+    if best_sid is not None:
+        return best_sid
+    if norm in global_exact:
+        return global_exact[norm]
+    return None
+
+
+def _recover_untripped_routes(
+    *,
+    bus_routes_raw: dict[str, dict[str, Any]],
+    tripped_raw_routes: set[str],
+    sibling_templates: dict[tuple[str, str], list[RouteRecord]],
+    agency_map: dict[str, tuple[str, str]],
+    raw_stop_coords: dict[str, tuple[str, float, float]],
+    stop_operator_votes: dict[str, str],
+    store: InMemoryTransitStore,
+    now: datetime,
+    base_route_key_fn: Any,
+) -> list[RouteRecord]:
+    """Recover GTFS routes present in routes.txt that lack trips.txt rows."""
+    untripped = [(rid, row) for rid, row in bus_routes_raw.items() if rid not in tripped_raw_routes]
+    if not untripped:
+        return []
+
+    op_exact: dict[tuple[str, str], str] = {}
+    global_exact: dict[str, str] = {}
+    stops_by_op: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for raw_sid, (sname, _, _) in raw_stop_coords.items():
+        prefix = raw_sid.split("_", 1)[0].upper() if "_" in raw_sid else ""
+        snorm = _normalize_stop_phrase(sname)
+        if not snorm:
+            continue
+        if prefix:
+            op_exact.setdefault((prefix, snorm), raw_sid)
+            stops_by_op[prefix].append((raw_sid, snorm))
+        global_exact.setdefault(snorm, raw_sid)
+
+    recovered: list[RouteRecord] = []
+    seen_route_keys: set[tuple[str, str, tuple[str, ...]]] = set()
+
+    for raw_rid, r_row in untripped:
+        aid = (r_row.get("agency_id") or "").strip()
+        op_code, op_name = agency_map.get(aid) or next(iter(agency_map.values()))
+        if op_code not in store.operators:
+            store.operators[op_code] = OperatorRecord(
+                id=deterministic_uuid(f"op:{op_code}"),
+                code=op_code,
+                name=op_name,
+                status="active",
+                live_gps_available=False,
+                last_feed_sync_at=now - timedelta(minutes=1),
+            )
+        short_name = (r_row.get("route_short_name") or raw_rid).strip()
+        long_name = (r_row.get("route_long_name") or short_name).strip()
+
+        base_k = base_route_key_fn(short_name)
+        clones = sibling_templates.get((op_code, base_k), [])
+        if clones:
+            for idx, tmpl in enumerate(clones[:2]):
+                ext_id = f"{raw_rid}:sib{idx}"
+                r_uuid = deterministic_uuid(f"gtfs-route:{op_code}:{ext_id}")
+                recovered.append(
+                    RouteRecord(
+                        id=r_uuid,
+                        operator_code=op_code,
+                        external_id=ext_id,
+                        route_number=short_name,
+                        route_name=long_name or tmpl.route_name,
+                        direction_name=tmpl.direction_name,
+                        stop_ids=tmpl.stop_ids,
+                        segment_minutes=tmpl.segment_minutes,
+                        headway_minutes=tmpl.headway_minutes,
+                        first_bus_hour_ist=tmpl.first_bus_hour_ist,
+                        last_bus_hour_ist=tmpl.last_bus_hour_ist,
+                        departure_minutes_ist=tmpl.departure_minutes_ist,
+                        operating_days=tmpl.operating_days,
+                        runs_daily=tmpl.runs_daily,
+                    )
+                )
+            continue
+
+        # Parse endpoint pair from long_name
+        first_seg = long_name.split("⇆", 1)[0].strip() if "⇆" in long_name else long_name
+        parts = re.split(r"\s*(?:⇆|<->|->|\bTo\b|\bto\b)\s*", first_seg, maxsplit=1)
+        if len(parts) < 2 and "⇆" in long_name:
+            parts = [p.strip() for p in long_name.split("⇆", 1)]
+        if len(parts) < 2:
+            continue
+        o_raw = _match_gtfs_stop_id(parts[0], op_code, op_exact, global_exact, stops_by_op)
+        d_raw = _match_gtfs_stop_id(parts[1], op_code, op_exact, global_exact, stops_by_op)
+        if not o_raw or not d_raw or o_raw == d_raw:
+            continue
+
+        _, o_lat, o_lng = raw_stop_coords[o_raw]
+        _, d_lat, d_lng = raw_stop_coords[d_raw]
+        corridor_m = haversine_distance_m(o_lat, o_lng, d_lat, d_lng)
+        if corridor_m < 250 or corridor_m > 65000:
+            continue
+
+        # Gather same-operator intermediate stops along the O->D vector
+        dlat = d_lat - o_lat
+        dlng = d_lng - o_lng
+        denom = max(1e-9, dlat * dlat + dlng * dlng)
+        mid_candidates: list[tuple[float, str]] = []
+        for cand_sid, _ in stops_by_op.get(op_code, ()):
+            if cand_sid in (o_raw, d_raw):
+                continue
+            _, clat, clng = raw_stop_coords[cand_sid]
+            proj_t = ((clat - o_lat) * dlat + (clng - o_lng) * dlng) / denom
+            if not (0.06 <= proj_t <= 0.94):
+                continue
+            p_lat = o_lat + proj_t * dlat
+            p_lng = o_lng + proj_t * dlng
+            if haversine_distance_m(clat, clng, p_lat, p_lng) <= 950:
+                mid_candidates.append((proj_t, cand_sid))
+        mid_candidates.sort(key=lambda item: item[0])
+
+        seq_raw = [o_raw]
+        last_lat, last_lng = o_lat, o_lng
+        for _, msid in mid_candidates:
+            _, mlat, mlng = raw_stop_coords[msid]
+            if haversine_distance_m(last_lat, last_lng, mlat, mlng) >= 400 and len(seq_raw) < 16:
+                seq_raw.append(msid)
+                last_lat, last_lng = mlat, mlng
+        seq_raw.append(d_raw)
+
+        for direction_idx, ordered in enumerate((seq_raw, list(reversed(seq_raw)))):
+            canon_ids = tuple(deterministic_uuid(f"gtfs-stop:{sid}") for sid in ordered)
+            dedup_key = (op_code, short_name, canon_ids)
+            if dedup_key in seen_route_keys:
+                continue
+            seen_route_keys.add(dedup_key)
+            for sid in ordered:
+                stop_operator_votes.setdefault(sid, op_code)
+            segs: list[int] = []
+            for s1, s2 in zip(ordered, ordered[1:]):
+                _, lat1, lng1 = raw_stop_coords[s1]
+                _, lat2, lng2 = raw_stop_coords[s2]
+                km = haversine_distance_m(lat1, lng1, lat2, lng2) / 1000.0
+                segs.append(max(2, min(40, round((km / 18.0) * 60.0))))
+            last_name = raw_stop_coords[ordered[-1]][0]
+            ext_id = f"{raw_rid}:rec{direction_idx}"
+            recovered.append(
+                RouteRecord(
+                    id=deterministic_uuid(f"gtfs-route:{op_code}:{ext_id}"),
+                    operator_code=op_code,
+                    external_id=ext_id,
+                    route_number=short_name,
+                    route_name=long_name,
+                    direction_name=f"Towards {last_name}",
+                    stop_ids=canon_ids,
+                    segment_minutes=tuple(segs),
+                    headway_minutes=20,
+                    first_bus_hour_ist=5,
+                    last_bus_hour_ist=23,
+                    runs_daily=True,
+                )
+            )
+
+    return recovered
 
 
 def load_gtfs_zip_into_store(
@@ -240,8 +431,15 @@ def load_gtfs_zip_into_store(
     # Track which operator serves each stop
     stop_operator_votes: dict[str, str] = {}
     built_routes: list[RouteRecord] = []
+    tripped_raw_routes: set[str] = set()
+    sibling_templates: dict[tuple[str, str], list[RouteRecord]] = defaultdict(list)
+
+    def _base_route_key(short: str) -> str:
+        cleaned = re.sub(r"\s+", "", (short or "").upper())
+        return re.sub(r"(AC|EXP|LTD|-\d+)$", "", cleaned)
 
     for (raw_rid, direction, first_sid, last_sid), valid_trips in route_pattern_trips.items():
+        tripped_raw_routes.add(raw_rid)
 
         # Pick longest trip as canonical stop sequence
         rep_tid = max(valid_trips, key=lambda t: len(trip_stops_map[t]))
@@ -316,27 +514,56 @@ def load_gtfs_zip_into_store(
 
         ext_id = f"{raw_rid}:{direction}:{first_sid}->{last_sid}"
         route_uuid = deterministic_uuid(f"gtfs-route:{op_code}:{ext_id}")
-        built_routes.append(
-            RouteRecord(
-                id=route_uuid,
-                operator_code=op_code,
-                external_id=ext_id,
-                route_number=short_name or raw_rid,
-                route_name=long_name,
-                direction_name=dir_label,
-                stop_ids=tuple(canonical_stop_ids),
-                segment_minutes=tuple(seg_minutes),
-                headway_minutes=headway,
-                departure_minutes_ist=tuple(dep_times),
-                operating_days=op_days,
-                runs_daily=runs_daily,
-            )
+        route_record = RouteRecord(
+            id=route_uuid,
+            operator_code=op_code,
+            external_id=ext_id,
+            route_number=short_name or raw_rid,
+            route_name=long_name,
+            direction_name=dir_label,
+            stop_ids=tuple(canonical_stop_ids),
+            segment_minutes=tuple(seg_minutes),
+            headway_minutes=headway,
+            departure_minutes_ist=tuple(dep_times),
+            operating_days=op_days,
+            runs_daily=runs_daily,
         )
+        built_routes.append(route_record)
+        base_k = _base_route_key(short_name or raw_rid)
+        if base_k:
+            sibling_templates[(op_code, base_k)].append(route_record)
 
+    # Recover un-tripped routes from routes.txt (sibling cloning + endpoint corridor matching)
+    built_routes.extend(
+        _recover_untripped_routes(
+            bus_routes_raw=bus_routes_raw,
+            tripped_raw_routes=tripped_raw_routes,
+            sibling_templates=sibling_templates,
+            agency_map=agency_map,
+            raw_stop_coords=raw_stop_coords,
+            stop_operator_votes=stop_operator_votes,
+            store=store,
+            now=now,
+            base_route_key_fn=_base_route_key,
+        )
+    )
+
+    known_agency_codes = {code for code, _ in agency_map.values()}
+    default_op_code = next(iter(agency_map.values()))[0]
     for raw_sid, (name, lat, lng) in raw_stop_coords.items():
-        if raw_sid not in stop_operator_votes:
-            continue
-        op_code = stop_operator_votes[raw_sid]
+        op_code = stop_operator_votes.get(raw_sid)
+        if not op_code:
+            prefix = raw_sid.split("_", 1)[0].upper() if "_" in raw_sid else ""
+            op_code = prefix if prefix in known_agency_codes else default_op_code
+            if op_code not in store.operators:
+                store.operators[op_code] = OperatorRecord(
+                    id=deterministic_uuid(f"op:{op_code}"),
+                    code=op_code,
+                    name=agency_map.get(prefix, (op_code, op_code))[1],
+                    status="active",
+                    live_gps_available=False,
+                    last_feed_sync_at=now - timedelta(minutes=1),
+                )
         canon_id = deterministic_uuid(f"gtfs-stop:{raw_sid}")
         store.stops[canon_id] = StopRecord(
             id=canon_id,
@@ -398,6 +625,55 @@ def merge_additional_gtfs_feeds(
         except Exception as exc:
             logger.warning("Failed merging GTFS feed %s: %s", item, exc)
     return loaded_count
+
+
+def export_compact_gtfs_snapshot(store: InMemoryTransitStore, out_path: Path) -> Path:
+    """Serialize an InMemoryTransitStore into a compressed compact GTFS JSON snapshot."""
+    payload = {
+        "data_source_label": store.data_source_label,
+        "operators": [
+            {
+                "id": op.id,
+                "code": op.code,
+                "name": op.name,
+                "status": op.status,
+                "live_gps_available": op.live_gps_available,
+            }
+            for op in store.operators.values()
+        ],
+        "stops": [
+            [st.id, st.operator_code, st.external_id, st.name, round(st.lat, 6), round(st.lng, 6)]
+            for st in store.stops.values()
+        ],
+        "routes": [
+            [
+                r.id,
+                r.operator_code,
+                r.external_id,
+                r.route_number,
+                r.route_name,
+                r.direction_name,
+                list(r.stop_ids),
+                list(r.segment_minutes),
+                r.headway_minutes,
+                r.first_bus_hour_ist,
+                r.last_bus_hour_ist,
+                list(r.departure_minutes_ist),
+                list(r.operating_days),
+                r.runs_daily,
+            ]
+            for r in store.routes.values()
+        ],
+        "landmarks": [
+            [l.id, l.name, l.subtitle, round(l.lat, 6), round(l.lng, 6)]
+            for l in store.landmarks
+        ],
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(
+        gzip.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"), compresslevel=9)
+    )
+    return out_path
 
 
 def load_compact_gtfs_into_store(

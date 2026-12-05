@@ -266,7 +266,7 @@ class ArrivalEngine:
                     route.operator_code.upper() in {"IR", "MSRTC", "STATE BUS"}
                     or route.headway_minutes >= 60
                 )
-                else max(window_min, 360),
+                else max(window_min, 720),
             )
             eta = self.estimate_next_arrival(route, stop_id, now)
             if eta.eta_minutes <= eff_window:

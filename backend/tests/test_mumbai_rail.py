@@ -1053,10 +1053,20 @@ def test_compact_mumbai_gtfs_and_all_small_rail_halts() -> None:
     inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
     store.rebuild_indexes()
 
-    assert len(store.stops) >= 9400
-    assert len(store.routes) >= 1700
+    assert len(store.stops) >= 10300
+    assert len(store.routes) >= 2350
     for route in store.routes.values():
         assert len(route.segment_minutes) == len(route.stop_ids) - 1, route.route_id
+
+    from collections import Counter
+
+    route_ops = Counter(r.operator_code for r in store.routes.values())
+    assert route_ops["BEST"] >= 750
+    assert route_ops["NMMT"] >= 715
+    assert route_ops["TMT"] >= 400
+    assert route_ops["KDMT"] >= 100
+    assert route_ops["VVMT"] >= 50
+    assert route_ops["MBMT"] >= 8
 
     repo = TransitRepository(store=store)
     arrival = ArrivalEngine(repo)
@@ -1071,6 +1081,39 @@ def test_compact_mumbai_gtfs_and_all_small_rail_halts() -> None:
         mode="bus",
     )
     assert any("Khardi Gaon" in s.name for s in khardi_nearby.stops)
+
+    # Outer Virar North GTFS stops (previously excluded by tight MMR bbox) now resolve
+    virar_outer = loc.get_nearby_stops(
+        lat=19.4745,
+        lng=72.8937,
+        radius_m=600,
+        limit=10,
+        mode="bus",
+    )
+    assert any("Shirsad Phata" in s.name for s in virar_outer.stops)
+
+    # Mira-Bhayandar (MBMT) & Badlapur-Kalyan (KDMT 71) bus coverage + late-night schedule board
+    mbmt_nearby = loc.get_nearby_stops(
+        lat=19.2995,
+        lng=72.8632,
+        radius_m=600,
+        limit=10,
+        mode="city_bus",
+    )
+    assert any(s.operator_code == "MBMT" for s in mbmt_nearby.stops)
+    mbmt_stop = next(s for s in mbmt_nearby.stops if s.operator_code == "MBMT")
+    night_utc = datetime(2026, 12, 5, 19, 51, 0, tzinfo=timezone.utc)  # 01:21 AM IST
+    assert len(arrival.get_stop_arrivals(mbmt_stop.stop_id, now_utc=night_utc).arrivals) >= 1
+
+    badlapur_kalyan_bus = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1668, lng=73.2355),  # Badlapur
+            destination=NamedCoordinate(lat=19.2356, lng=73.1304, name="Kalyan"),
+            mode="bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(badlapur_kalyan_bus.one_way_options) >= 1
 
     for station in (
         "Prabhadevi",

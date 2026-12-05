@@ -151,9 +151,17 @@ def inject_mumbai_rail_and_metro_network(
             live_gps_available=False,
             last_feed_sync_at=now - timedelta(minutes=1),
         ),
+        OperatorRecord(
+            id=deterministic_uuid("op:MBMT"),
+            code="MBMT",
+            name="Mira-Bhayandar Municipal Transport",
+            status="active",
+            live_gps_available=False,
+            last_feed_sync_at=now - timedelta(minutes=1),
+        ),
     ]
     for op in rail_operators:
-        store.operators[op.code] = op
+        store.operators.setdefault(op.code, op)
 
     def ensure_stations(
         op_code: str, stations: list[tuple[str, float, float]]
@@ -172,9 +180,13 @@ def inject_mumbai_rail_and_metro_network(
                             "Bus Terminal (MSRTC)"
                             if op_code == "MSRTC"
                             else (
-                                "Jn / Express (IR)"
-                                if op_code == "IR"
-                                else f"Station ({op_code})"
+                                "Bus Stop"
+                                if op_code in {"BEST", "TMT", "NMMT", "KDMT", "VVMT", "MBMT"}
+                                else (
+                                    "Jn / Express (IR)"
+                                    if op_code == "IR"
+                                    else f"Station ({op_code})"
+                                )
                             )
                         )
                     )
@@ -758,6 +770,179 @@ def inject_mumbai_rail_and_metro_network(
         headway_minutes=15,
         first_hour=6,
         last_hour=23,
+    )
+
+    # 9b. Mira-Bhayandar (MBMT) & Outer MMR Local Bus Corridors
+    add_bidirectional_line(
+        "MBMT",
+        "10",
+        [
+            ("Bhayandar Station West", 19.3106, 72.8520),
+            ("Maxus Mall Bhayandar", 19.3075, 72.8458),
+            ("Rais High School", 19.3025, 72.8380),
+            ("Dongri Village", 19.2930, 72.8050),
+            ("Pali Chowk", 19.2802, 72.7945),
+            ("Uttan Chowk / Velankanni", 19.2768, 72.7875),
+        ],
+        (5, 5, 10, 6, 5),
+        headway_minutes=12,
+        first_hour=5,
+        last_hour=23,
+        route_name="MBMT 10 (Bhayandar West ↔ Maxus Mall ↔ Dongri ↔ Uttan)",
+    )
+    add_bidirectional_line(
+        "MBMT",
+        "12",
+        [
+            ("Bhayandar Station East", 19.3109, 72.8535),
+            ("Jesal Park", 19.3155, 72.8602),
+            ("Navghar Naka", 19.3055, 72.8615),
+            ("Golden Nest Circle", 19.2995, 72.8632),
+            ("Indralok Phase 3", 19.2952, 72.8685),
+            ("Shivar Garden", 19.2888, 72.8722),
+            ("Mira Road Station East", 19.2814, 72.8562),
+            ("Shanti Park Mira Road", 19.2798, 72.8675),
+            ("Silver Park", 19.2845, 72.8780),
+            ("Kashimira Bus Stop", 19.2812, 72.8858),
+            ("Dahisar Check Naka", 19.2572, 72.8655),
+            ("Borivali Station East", 19.2289, 72.8568),
+        ],
+        (4, 5, 4, 4, 5, 6, 5, 5, 4, 7, 10),
+        headway_minutes=8,
+        first_hour=5,
+        last_hour=23,
+        route_name="MBMT 12 (Bhayandar East ↔ Golden Nest ↔ Mira Road ↔ Kashimira ↔ Borivali)",
+    )
+    add_bidirectional_line(
+        "MBMT",
+        "14",
+        [
+            ("Mira Road Station East", 19.2814, 72.8562),
+            ("Naya Nagar Mira Road", 19.2862, 72.8620),
+            ("Pleasant Park", 19.2852, 72.8712),
+            ("Hatkesh / GCC Club", 19.2898, 72.8810),
+            ("Kashimira Highway", 19.2812, 72.8858),
+            ("Ghodbunder Village", 19.2835, 72.9052),
+            ("Fountain Hotel Ghodbunder", 19.2830, 72.9195),
+            ("Gaimukh Ghodbunder", 19.2820, 72.9362),
+            ("Kasarvadavali", 19.2682, 72.9672),
+            ("Majiwada Junction", 19.2108, 72.9802),
+            ("Thane Station West SATIS", 19.1860, 72.9756),
+        ],
+        (4, 4, 5, 4, 6, 5, 6, 7, 11, 9),
+        headway_minutes=12,
+        first_hour=5,
+        last_hour=23,
+        route_name="MBMT 14 (Mira Road ↔ Hatkesh ↔ Fountain ↔ Ghodbunder ↔ Thane)",
+    )
+    add_bidirectional_line(
+        "MBMT",
+        "21",
+        [
+            ("Bhayandar Station West", 19.3106, 72.8520),
+            ("Gorai Khadi / Pagoda Jetty Rd", 19.2420, 72.7905),
+            ("Manori Tar", 19.2185, 72.7852),
+            ("Penkarpada", 19.2662, 72.8772),
+            ("Dahisar Check Naka", 19.2572, 72.8655),
+        ],
+        (16, 10, 15, 6),
+        headway_minutes=25,
+        first_hour=6,
+        last_hour=22,
+        route_name="MBMT 21 (Bhayandar West ↔ Gorai Creek ↔ Manori ↔ Dahisar)",
+    )
+    add_bidirectional_line(
+        "KDMT",
+        "71",
+        [
+            ("Badlapur East Bus Stand", 19.1668, 73.2355),
+            ("Katrap Badlapur", 19.1742, 73.2268),
+            ("Ambernath Station East", 19.2050, 73.1860),
+            ("Wimco Naka Ambernath", 19.2090, 73.1782),
+            ("Shanti Nagar Ulhasnagar", 19.2155, 73.1650),
+            ("Sector 17 Ulhasnagar", 19.2220, 73.1562),
+            ("Vithalwadi Bus Stop", 19.2338, 73.1362),
+            ("Kalyan Station West Depot", 19.2356, 73.1304),
+        ],
+        (5, 10, 5, 6, 5, 6, 5),
+        headway_minutes=10,
+        first_hour=5,
+        last_hour=23,
+        route_name="KDMT 71 (Badlapur ↔ Ambernath ↔ Ulhasnagar ↔ Kalyan)",
+    )
+    add_bidirectional_line(
+        "NMMT",
+        "60",
+        [
+            ("Karjat ST Bus Stand", 18.9102, 73.3235),
+            ("Neral Bus Stand", 19.0268, 73.3185),
+            ("Chowk Phata", 18.9380, 73.2285),
+            ("Panvel Bus Station ST", 18.9894, 73.1175),
+            ("Kalamboli Circle", 19.0332, 73.0992),
+            ("Kharghar Three Star", 19.0410, 73.0650),
+            ("CBD Belapur Bus Station", 19.0185, 73.0385),
+            ("Vashi Bus Station", 19.0650, 72.9998),
+        ],
+        (18, 16, 18, 8, 8, 8, 12),
+        headway_minutes=20,
+        first_hour=5,
+        last_hour=22,
+        route_name="NMMT 60 (Karjat ↔ Neral ↔ Panvel ↔ Belapur ↔ Vashi)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MMR-KASARA",
+        [
+            ("Kasara Bus Stand", 19.6495, 73.4730),
+            ("Khardi ST Bus Stand", 19.5205, 73.3680),
+            ("Atgaon Bus Stop", 19.5002, 73.3260),
+            ("Asangaon Phata", 19.4425, 73.3095),
+            ("Shahapur Bus Stand", 19.4540, 73.3292),
+            ("Padgha Highway", 19.3540, 73.1950),
+            ("Bhiwandi Bypass", 19.2813, 73.0483),
+            ("Kalyan Station ST Stand", 19.2356, 73.1304),
+            ("Thane Vandana ST Depot", 19.1930, 72.9685),
+        ],
+        (18, 8, 10, 5, 16, 18, 14, 22),
+        headway_minutes=20,
+        first_hour=5,
+        last_hour=23,
+        route_name="MSRTC MMR North (Kasara ↔ Shahapur ↔ Bhiwandi ↔ Kalyan ↔ Thane)",
+    )
+    add_bidirectional_line(
+        "MSRTC",
+        "MMR-ALIBAUG",
+        [
+            ("Alibaug ST Bus Stand", 18.6414, 72.8722),
+            ("Wadkhal Naka", 18.7385, 73.0320),
+            ("Pen ST Bus Stand", 18.7376, 73.0965),
+            ("Karnala Phata", 18.8885, 73.1165),
+            ("Panvel ST Terminal", 18.9894, 73.1175),
+            ("Vashi Highway Plz", 19.0650, 72.9998),
+            ("Dadar East Asiad ST", 19.0185, 72.8479),
+        ],
+        (22, 12, 22, 16, 22, 25),
+        headway_minutes=20,
+        first_hour=5,
+        last_hour=23,
+        route_name="MSRTC Raigad-Mumbai (Alibaug ↔ Pen ↔ Panvel ↔ Vashi ↔ Dadar)",
+    )
+    add_bidirectional_line(
+        "VVMT",
+        "309",
+        [
+            ("Palghar ST Bus Stand", 19.6967, 72.7699),
+            ("Boisar Char Rasta", 19.8018, 72.7568),
+            ("Safala / Saphale Naka", 19.5750, 72.8255),
+            ("Virar West ST Stand", 19.4559, 72.8114),
+            ("Nallasopara Link Rd", 19.4150, 72.8180),
+            ("Vasai Bus Depot", 19.3830, 72.8315),
+        ],
+        (22, 25, 18, 10, 12),
+        headway_minutes=20,
+        first_hour=5,
+        last_hour=22,
+        route_name="VVMT 309 (Palghar ↔ Boisar ↔ Saphale ↔ Virar ↔ Vasai)",
     )
 
     # 10. Indian Railways (IR) Express & Interstate Trains (with Train Names, Timings & Operating Days)
