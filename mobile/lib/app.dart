@@ -10,11 +10,16 @@ import 'package:tracker/features/hubs/master_hub_screen.dart';
 import 'package:tracker/features/journey_planner/destination_results_screen.dart';
 import 'package:tracker/features/live_tracking/journey_navigation_screen.dart';
 import 'package:tracker/features/trains/train_hub_screen.dart';
+import 'package:tracker/features/welcome/welcome_screen.dart';
 import 'package:tracker/shared/models/transit_models.dart';
 
 final _router = GoRouter(
-  initialLocation: '/',
+  initialLocation: '/welcome',
   routes: [
+    GoRoute(
+      path: '/welcome',
+      builder: (_, __) => const WelcomeScreen(),
+    ),
     GoRoute(
       path: '/',
       builder: (_, __) => const HomeScreen(),
