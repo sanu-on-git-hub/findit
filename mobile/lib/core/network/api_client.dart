@@ -137,7 +137,7 @@ class TrackerApiClient {
           'name': destName,
         },
         'max_walk_m': 1400,
-        'limit': 30,
+        'limit': 60,
         'travel_mode': travelMode,
         if (operatorCodes != null && operatorCodes.isNotEmpty)
           'operator_codes': operatorCodes,
@@ -272,6 +272,31 @@ class TrackerApiClient {
   Future<Map<String, dynamic>> fetchRouteLiveVehicles(String routeId) async {
     final res = await _dio.get<Map<String, dynamic>>('/routes/$routeId/live');
     return res.data ?? <String, dynamic>{};
+  }
+
+  Future<List<CatchVehicleMatch>> catchDetectVehicle({
+    required String query,
+    double? lat,
+    double? lng,
+    double? destLat,
+    double? destLng,
+    String? destName,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/vehicles/catch-detect',
+      queryParameters: {
+        'q': query,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        if (destLat != null) 'dest_lat': destLat,
+        if (destLng != null) 'dest_lng': destLng,
+        if (destName != null && destName.isNotEmpty) 'dest_name': destName,
+      },
+    );
+    final items = res.data?['matches'] as List<dynamic>? ?? [];
+    return items
+        .map((e) => CatchVehicleMatch.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   Future<AssistantExplanation> explainJourney({

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:tracker/core/location/location_service.dart';
 import 'package:tracker/core/network/api_client.dart';
 import 'package:tracker/core/theme/app_theme.dart';
+import 'package:tracker/features/live_tracking/catch_ride_sheet.dart';
 import 'package:tracker/shared/models/transit_models.dart';
 import 'package:tracker/shared/widgets/empty_state_view.dart';
 import 'package:tracker/shared/widgets/map_pin_picker.dart';
@@ -601,7 +602,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
+              Card(
+                color: AppColors.primarySoft,
+                child: ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: AppColors.primary,
+                    child: Icon(Icons.sensors_rounded,
+                        color: Colors.white, size: 20),
+                  ),
+                  title: const Text(
+                    'Already Inside a Bus or Train?',
+                    style:
+                        TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'Enter bus/train no. to auto-detect trip & mid-route switches',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded,
+                      color: AppColors.primaryDark),
+                  onTap: () => showCatchRideSheet(context),
+                ),
+              ),
+              const SizedBox(height: 12),
               if (travelMode.category == 'train') ...[
                 Container(
                   padding: const EdgeInsets.all(14),

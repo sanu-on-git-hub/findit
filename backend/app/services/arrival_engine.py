@@ -283,7 +283,7 @@ class ArrivalEngine:
     def get_stop_arrivals(
         self,
         stop_id: str,
-        window_min: int = 120,
+        window_min: int = 1440,
         now_utc: Optional[datetime] = None,
         dest_lat: Optional[float] = None,
         dest_lng: Optional[float] = None,
@@ -367,9 +367,9 @@ class ArrivalEngine:
                     )
                 )
 
-            # Emit subsequent scheduled timetable slots (m-Indicator style chronological sequence)
+            # Emit subsequent scheduled timetable slots continuously up to 24h
             sched_slots = self._compute_scheduled_eta_slots(
-                route, stop_idx, now, max_slots=4, window_min=eff_window
+                route, stop_idx, now, max_slots=18, window_min=eff_window
             )
             for slot_min in sched_slots:
                 t_level, delay_min, t_label = classify_traffic(

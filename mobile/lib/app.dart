@@ -118,6 +118,8 @@ final _router = GoRouter(
           destLat: args['destLat'] as double?,
           destLng: args['destLng'] as double?,
           initialLanguage: (args['language'] as String?) ?? 'en',
+          initialBoarded: args['initialBoarded'] as bool? ?? false,
+          initialStopIndex: args['initialStopIndex'] as int? ?? 0,
         );
       },
     ),

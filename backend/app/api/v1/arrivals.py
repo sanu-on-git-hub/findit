@@ -12,7 +12,7 @@ router = APIRouter()
 @router.get("/stops/{stop_id}/arrivals", response_model=StopArrivalsResponse)
 def get_stop_arrivals(
     stop_id: str,
-    window_min: int = Query(default=120, ge=5, le=360),
+    window_min: int = Query(default=1440, ge=5, le=1440),
     dest_lat: Optional[float] = Query(default=None, ge=-90, le=90),
     dest_lng: Optional[float] = Query(default=None, ge=-180, le=180),
     dest_stop_id: Optional[str] = Query(default=None),

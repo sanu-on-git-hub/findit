@@ -23,6 +23,8 @@ class JourneyNavigationScreen extends ConsumerStatefulWidget {
   final double? destLat;
   final double? destLng;
   final String initialLanguage;
+  final bool initialBoarded;
+  final int initialStopIndex;
 
   const JourneyNavigationScreen({
     super.key,
@@ -31,6 +33,8 @@ class JourneyNavigationScreen extends ConsumerStatefulWidget {
     this.destLat,
     this.destLng,
     this.initialLanguage = 'en',
+    this.initialBoarded = false,
+    this.initialStopIndex = 0,
   });
 
   @override
@@ -100,6 +104,19 @@ class _JourneyNavigationScreenState
   void initState() {
     super.initState();
     _alarmLanguage = widget.initialLanguage;
+    if (widget.initialBoarded) {
+      final busLegIdx = widget.option.legs.indexWhere((l) => l.isBus);
+      if (busLegIdx != -1) {
+        _activeLegIndex = busLegIdx;
+        _boarded = true;
+        final stops = _stopsForBusLeg(widget.option.legs[busLegIdx]);
+        if (stops.isNotEmpty) {
+          _onBusStopIndex =
+              widget.initialStopIndex.clamp(0, stops.length - 1);
+          _trackingSourceLabel = 'Auto-Detected Onboard Ride';
+        }
+      }
+    }
     final firstBus = _nextBusLeg;
     if (firstBus != null) {
       _liveTrafficLevel = firstBus.trafficLevel;

@@ -103,7 +103,7 @@ class JourneyPlanRequest(BaseModel):
     origin: Coordinate
     destination: NamedCoordinate
     max_walk_m: int = Field(default=1200, ge=100, le=3000)
-    max_transfers: int = Field(default=1, ge=0, le=2)
+    max_transfers: int = Field(default=2, ge=0, le=2)
     operator_codes: Optional[list[str]] = None
     travel_mode: Literal[
         "all",
@@ -116,7 +116,7 @@ class JourneyPlanRequest(BaseModel):
         "metro",
         "mono",
     ] = "all"
-    limit: int = Field(default=25, ge=1, le=50)
+    limit: int = Field(default=60, ge=1, le=120)
 
 
 class WalkLegOut(BaseModel):
@@ -357,3 +357,36 @@ class RailSearchResponse(BaseModel):
     mode: str = "all"
     routes: list[RailRouteCatalogItemOut] = Field(default_factory=list)
     stations: list[RailStationSearchOut] = Field(default_factory=list)
+
+
+class CatchVehicleMatchOut(BaseModel):
+    route_id: str
+    operator_code: str
+    route_number: str
+    route_name: str
+    direction_name: str
+    caught_stop_id: str
+    caught_stop_name: str
+    caught_stop_index: int
+    caught_distance_m: Optional[int] = None
+    current_stop_id: str
+    current_stop_name: str
+    current_stop_index: int
+    next_stop_id: str
+    next_stop_name: str
+    eta_to_next_min: int
+    speed_kmh: float
+    progress_percent: int
+    tracking_mode: str
+    current_lat: float
+    current_lng: float
+    trip_departure_ist: str = ""
+    reached_at_ist: str = ""
+    serves_destination: bool = False
+    direct_option: Optional[JourneyOptionOut] = None
+    mid_route_transfers: list[JourneyOptionOut] = Field(default_factory=list)
+
+
+class CatchDetectResponse(BaseModel):
+    query: str
+    matches: list[CatchVehicleMatchOut] = Field(default_factory=list)

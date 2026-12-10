@@ -15,6 +15,8 @@ from app.repositories.transit_repository import (
 from app.schemas.common import Coordinate
 from app.schemas.transit import (
     BusLegOut,
+    CatchDetectResponse,
+    CatchVehicleMatchOut,
     JourneyOptionOut,
     JourneyPlanRequest,
     JourneyPlanResponse,
@@ -367,7 +369,7 @@ class RouteEngine:
             if not bus_leg or not opt.next_departures_ist:
                 continue
             walk_total_min = sum(l.duration_min for l in opt.legs if isinstance(l, WalkLegOut))
-            for idx_f, slot_str in enumerate(opt.next_departures_ist[:2]):
+            for idx_f, slot_str in enumerate(opt.next_departures_ist[:8]):
                 # Parse "HH:MM (12m)" or "HH:MM (1h 20m)" or compute delta directly from HH:MM IST
                 hhmm = slot_str.split(" ")[0]
                 try:
@@ -426,7 +428,7 @@ class RouteEngine:
             return queue
         head = [o for o in queue if "-next-" not in o.option_id]
         followups = sorted((o for o in queue if "-next-" in o.option_id), key=lambda o: o.next_bus_eta_min)
-        return head + followups[:14]
+        return head + followups[:80]
 
     def _find_past_direct_candidates(
         self,
@@ -486,13 +488,13 @@ class RouteEngine:
         now: datetime,
     ) -> list[str]:
         raw_slots = ArrivalEngine._compute_scheduled_eta_slots(
-            route, board_idx, now, max_slots=5, window_min=720
+            route, board_idx, now, max_slots=16, window_min=1440
         )
         followup_etas: list[int] = [
             max(1, s + delay_min)
             for s in raw_slots
             if (s + delay_min) > eta_minutes + 2
-        ][:4]
+        ][:12]
         labels: list[str] = []
         for f_eta in followup_etas:
             f_clock = (now + timedelta(minutes=f_eta)).astimezone(IST).strftime("%H:%M")
@@ -1254,7 +1256,7 @@ class RouteEngine:
                 if self._route_allowed(route, allowed_ops, travel_mode):
                     dest_route_ids[route.id] = route
 
-        # 1. One Way (Direct 0-transfer buses — widen to 2.2 km arterial stops if none inside max_walk_m)
+        # 1. One Way (Direct 0-transfer buses — widen to 2.5 km arterial stops if fewer than 6 direct options)
         raw_direct = self._find_direct_candidates(
             origin_dist_map,
             dest_dist_map,
@@ -1263,12 +1265,28 @@ class RouteEngine:
             dest_label,
             now,
         )
-        if not raw_direct and request.max_walk_m < 2500:
+        if len(raw_direct) < 6 and request.max_walk_m < 2500:
             wide_origin = self.repo.find_nearby_stops(
-                request.origin.lat, request.origin.lng, radius_m=2500, limit=300
+                request.origin.lat, request.origin.lng, radius_m=2500, limit=350
             )
             wide_dest = self.repo.find_nearby_stops(
-                request.destination.lat, request.destination.lng, radius_m=2500, limit=300
+                request.destination.lat, request.destination.lng, radius_m=2500, limit=350
+            )
+            wide_origin = self._merge_nearby_rail_stops(
+                wide_origin,
+                request.origin.lat,
+                request.origin.lng,
+                allowed_ops,
+                travel_mode,
+                include_intercity_terminals=is_intercity_query,
+            )
+            wide_dest = self._merge_nearby_rail_stops(
+                wide_dest,
+                request.destination.lat,
+                request.destination.lng,
+                allowed_ops,
+                travel_mode,
+                include_intercity_terminals=is_intercity_query,
             )
             wide_o_map = {s.id: d for s, d in wide_origin}
             wide_d_map = {s.id: d for s, d in wide_dest}
@@ -1284,7 +1302,7 @@ class RouteEngine:
                 for r in self.repo.list_routes_for_stop(s.id)
                 if self._route_allowed(r, allowed_ops, travel_mode)
             }
-            raw_direct = self._find_direct_candidates(
+            wide_direct = self._find_direct_candidates(
                 wide_o_map,
                 wide_d_map,
                 wide_o_routes,
@@ -1292,12 +1310,22 @@ class RouteEngine:
                 dest_label,
                 now,
             )
+            seen_direct_ids = {opt.option_id for _, opt in raw_direct}
+            for score, opt in wide_direct:
+                if opt.option_id not in seen_direct_ids:
+                    seen_direct_ids.add(opt.option_id)
+                    raw_direct.append((score + 8.0, opt))
+            raw_direct.sort(key=lambda item: item[0])
             if wide_o_map and wide_d_map:
-                origin_dist_map, dest_dist_map = wide_o_map, wide_d_map
-                origin_route_ids, dest_route_ids = wide_o_routes, wide_d_routes
+                for sid, d in wide_o_map.items():
+                    origin_dist_map.setdefault(sid, d)
+                for sid, d in wide_d_map.items():
+                    dest_dist_map.setdefault(sid, d)
+                origin_route_ids.update(wide_o_routes)
+                dest_route_ids.update(wide_d_routes)
 
         one_way_options: list[JourneyOptionOut] = []
-        for idx, (_, opt) in enumerate(raw_direct[:25]):
+        for idx, (_, opt) in enumerate(raw_direct[:55]):
             badge = "recommended" if idx == 0 else ("fastest" if idx == 1 else "fewest_transfers")
             one_way_options.append(opt.model_copy(update={"badge": badge}))
 
@@ -1347,6 +1375,7 @@ class RouteEngine:
                                 r1.route_number,
                                 r2.operator_code,
                                 r2.route_number,
+                                t1_stop.name.lower(),
                             )
                             if sig in seen_master:
                                 continue
@@ -1422,27 +1451,46 @@ class RouteEngine:
                                     )
                                 )
 
+                            via_slug = "".join(
+                                ch if ch.isalnum() else "-" for ch in t1_stop.name.lower()
+                            ).strip("-")[:18]
                             option = JourneyOptionOut(
-                                option_id=f"1t-{r1.operator_code.lower()}-{r1.route_number}-{r2.operator_code.lower()}-{r2.route_number}",
+                                option_id=f"1t-{r1.operator_code.lower()}-{r1.route_number}-{via_slug}-{r2.operator_code.lower()}-{r2.route_number}",
                                 badge="alternative",
                                 total_duration_min=total_dur,
                                 total_walk_m=total_walk,
                                 transfers=1,
                                 next_bus_eta_min=leg1.eta_minutes,
                                 total_estimated_fare_inr=total_fare,
-                                fare_note=f"Change at {t1_stop.name} (₹{leg1.estimated_fare_inr} + ₹{leg2.estimated_fare_inr})",
+                                fare_note=f"Via {t1_stop.name} (Change {r1.operator_code} → {r2.operator_code})",
                                 tracking_summary=self._tracking_summary([leg1, leg2]),
                                 traffic_level="heavy" if "heavy" in (leg1.traffic_level, leg2.traffic_level) else ("moderate" if "moderate" in (leg1.traffic_level, leg2.traffic_level) else "clear"),
                                 traffic_delay_min=leg1.traffic_delay_min + leg2.traffic_delay_min,
                                 traffic_label=leg1.traffic_label if leg1.traffic_delay_min >= leg2.traffic_delay_min else leg2.traffic_label,
+                                route_title=f"Via {t1_stop.name}: {r1.route_number} → {r2.route_number}",
                                 summary_line=(
-                                    f"{r1.operator_code} {r1.route_number} → change at {t1_stop.name} → "
-                                    f"{r2.operator_code} {r2.route_number} • {total_dur} min • ₹{total_fare}"
+                                    f"Via {t1_stop.name} • {r1.operator_code} {r1.route_number} → "
+                                    f"{r2.operator_code} {r2.route_number} • {total_dur} min"
+                                    + ("" if total_fare <= 0 else f" • ₹{total_fare}")
                                 ),
                                 legs=legs,
                             )
                             rank_score = total_dur + (total_walk / 150.0)
                             raw_master.append((rank_score, option))
+
+        if request.max_transfers >= 2:
+            self._append_two_transfer_bridge_options(
+                origin_dist_map=origin_dist_map,
+                dest_dist_map=dest_dist_map,
+                origin_route_ids=origin_route_ids,
+                dest_route_ids=dest_route_ids,
+                dest_label=dest_label,
+                now=now,
+                raw_master=raw_master,
+                seen_master=seen_master,
+                allowed_ops=allowed_ops,
+                travel_mode=travel_mode,
+            )
 
         # If direct/1-transfer options are sparse, also include routes departing from nearby Master Hubs
         if len(raw_master) < 4 and hubs:
@@ -1488,7 +1536,7 @@ class RouteEngine:
 
         raw_master.sort(key=lambda item: item[0])
         master_options: list[JourneyOptionOut] = []
-        for idx, (_, opt) in enumerate(raw_master[:15]):
+        for idx, (_, opt) in enumerate(raw_master[:30]):
             badge = "recommended" if idx == 0 and not one_way_options else ("fastest" if idx == 0 else "alternative")
             master_options.append(opt.model_copy(update={"badge": badge}))
 
@@ -1515,3 +1563,556 @@ class RouteEngine:
             nearest_master_hub=nearest_hub,
             coverage_note=coverage_note,
         )
+
+    def _append_two_transfer_bridge_options(
+        self,
+        *,
+        origin_dist_map: dict[str, float],
+        dest_dist_map: dict[str, float],
+        origin_route_ids: dict[str, RouteRecord],
+        dest_route_ids: dict[str, RouteRecord],
+        dest_label: str,
+        now: datetime,
+        raw_master: list[tuple[float, JourneyOptionOut]],
+        seen_master: set[tuple],
+        allowed_ops: Optional[set[str]],
+        travel_mode: str,
+    ) -> None:
+        """Discover 2-transfer hub bridges (e.g. Diva -> Thane -> Vashi -> Mankhurd)."""
+        hub_keywords = (
+            "thane",
+            "kurla",
+            "dadar",
+            "vashi",
+            "sanpada",
+            "nerul",
+            "panvel",
+            "andheri",
+            "csmt",
+            "kalyan",
+            "ghatkopar",
+            "bandra",
+            "borivali",
+            "wadala",
+            "sion",
+            "chembur",
+        )
+
+        def _is_interchange_hub(st: StopRecord) -> bool:
+            if is_rail_operator(st.operator_code) and any(
+                k in st.name.lower() for k in hub_keywords
+            ):
+                return True
+            return len(self.repo.list_routes_for_stop(st.id)) >= 5
+
+        # Map hub stop cells near destinations: cell -> list of (t2_board_stop, r3, t2_idx, a_idx, a_stop)
+        dest_bridge_by_stop: dict[str, tuple[StopRecord, RouteRecord, int, int, StopRecord]] = {}
+        for r3 in list(dest_route_ids.values())[:45]:
+            a_best: Optional[tuple[float, int, str]] = None
+            for a_idx, a_sid in enumerate(r3.stop_ids):
+                if a_sid in dest_dist_map:
+                    d_m = dest_dist_map[a_sid]
+                    if a_best is None or d_m < a_best[0]:
+                        a_best = (d_m, a_idx, a_sid)
+            if a_best is None:
+                continue
+            _, a_idx, a_sid = a_best
+            a_stop = self.repo.get_stop(a_sid)
+            if a_stop is None:
+                continue
+            for t2_idx in range(a_idx):
+                t2_stop = self.repo.get_stop(r3.stop_ids[t2_idx])
+                if t2_stop and _is_interchange_hub(t2_stop):
+                    dest_bridge_by_stop.setdefault(t2_stop.id, (t2_stop, r3, t2_idx, a_idx, a_stop))
+
+        if not dest_bridge_by_stop:
+            return
+
+        added = 0
+        for r1 in list(origin_route_ids.values())[:25]:
+            b_best: Optional[tuple[float, int, str]] = None
+            for b_idx, b_sid in enumerate(r1.stop_ids):
+                if b_sid in origin_dist_map:
+                    d_m = origin_dist_map[b_sid]
+                    if b_best is None or d_m < b_best[0]:
+                        b_best = (d_m, b_idx, b_sid)
+            if b_best is None:
+                continue
+            _, b_idx, b_sid = b_best
+            b_stop = self.repo.get_stop(b_sid)
+            if b_stop is None:
+                continue
+
+            for t1_idx in range(b_idx + 1, len(r1.stop_ids)):
+                t1_stop = self.repo.get_stop(r1.stop_ids[t1_idx])
+                if t1_stop is None or not _is_interchange_hub(t1_stop):
+                    continue
+                if t1_stop.name.lower() == b_stop.name.lower():
+                    continue
+                near_t1 = self.repo.find_nearby_stops(
+                    t1_stop.lat, t1_stop.lng, radius_m=TRANSFER_WALK_MAX_M, limit=12
+                )
+                for mid_b_stop, walk_x1_m in near_t1:
+                    for r_mid in self.repo.list_routes_for_stop(mid_b_stop.id):
+                        if r_mid.id == r1.id or not self._route_allowed(r_mid, allowed_ops, travel_mode):
+                            continue
+                        mid_b_idx = r_mid.stop_ids.index(mid_b_stop.id)
+                        for m_idx in range(mid_b_idx + 1, len(r_mid.stop_ids)):
+                            m_stop = self.repo.get_stop(r_mid.stop_ids[m_idx])
+                            if m_stop is None or not _is_interchange_hub(m_stop):
+                                continue
+                            near_t2 = self.repo.find_nearby_stops(
+                                m_stop.lat, m_stop.lng, radius_m=TRANSFER_WALK_MAX_M, limit=10
+                            )
+                            for t2_cand, walk_x2_m in near_t2:
+                                entry = dest_bridge_by_stop.get(t2_cand.id)
+                                if not entry:
+                                    continue
+                                t2_b_stop, r3, t2_idx, a_idx, a_stop = entry
+                                if r3.id == r_mid.id or r3.id == r1.id:
+                                    continue
+                                if (
+                                    r1.route_number == r_mid.route_number
+                                    or r_mid.route_number == r3.route_number
+                                ):
+                                    continue
+                                via1_key = t1_stop.name.split("(")[0].strip().lower()
+                                via2_key = m_stop.name.split("(")[0].strip().lower()
+                                if via1_key == via2_key:
+                                    continue
+                                sig = ("2t", via1_key, via2_key, r1.operator_code, r_mid.operator_code, r3.operator_code)
+                                if sig in seen_master:
+                                    continue
+                                seen_master.add(sig)
+
+                                walk1_m = round(origin_dist_map[b_stop.id])
+                                walk2_m = round(dest_dist_map[a_stop.id])
+                                leg1 = self._build_bus_leg(r1, b_stop, t1_stop, b_idx, t1_idx, now)
+                                leg2 = self._build_bus_leg(r_mid, mid_b_stop, m_stop, mid_b_idx, m_idx, now)
+                                leg3 = self._build_bus_leg(r3, t2_b_stop, a_stop, t2_idx, a_idx, now)
+
+                                w1 = estimate_walk_minutes(walk1_m)
+                                wx1 = estimate_walk_minutes(walk_x1_m)
+                                wx2 = estimate_walk_minutes(walk_x2_m)
+                                w2 = estimate_walk_minutes(walk2_m)
+                                total_dur = (
+                                    w1
+                                    + leg1.eta_minutes
+                                    + leg1.ride_duration_min
+                                    + wx1
+                                    + TRANSFER_BUFFER_MIN
+                                    + leg2.ride_duration_min
+                                    + wx2
+                                    + TRANSFER_BUFFER_MIN
+                                    + leg3.ride_duration_min
+                                    + w2
+                                )
+                                total_walk = walk1_m + round(walk_x1_m) + round(walk_x2_m) + walk2_m
+                                total_fare = leg1.estimated_fare_inr + leg2.estimated_fare_inr + leg3.estimated_fare_inr
+                                legs = []
+                                if walk1_m > 15:
+                                    legs.append(
+                                        WalkLegOut(
+                                            duration_min=w1,
+                                            distance_m=walk1_m,
+                                            from_name="Your location",
+                                            to_name=b_stop.name,
+                                            to_stop_id=b_stop.id,
+                                        )
+                                    )
+                                legs.append(leg1)
+                                legs.append(
+                                    WalkLegOut(
+                                        duration_min=max(1, wx1),
+                                        distance_m=round(walk_x1_m),
+                                        from_name=t1_stop.name,
+                                        to_name=mid_b_stop.name,
+                                        to_stop_id=mid_b_stop.id,
+                                    )
+                                )
+                                legs.append(leg2)
+                                legs.append(
+                                    WalkLegOut(
+                                        duration_min=max(1, wx2),
+                                        distance_m=round(walk_x2_m),
+                                        from_name=m_stop.name,
+                                        to_name=t2_b_stop.name,
+                                        to_stop_id=t2_b_stop.id,
+                                    )
+                                )
+                                legs.append(leg3)
+                                if walk2_m > 15:
+                                    legs.append(
+                                        WalkLegOut(
+                                            duration_min=w2,
+                                            distance_m=walk2_m,
+                                            from_name=a_stop.name,
+                                            to_name=dest_label,
+                                        )
+                                    )
+
+                                via_label = f"Via {t1_stop.name} & {m_stop.name}"
+                                opt = JourneyOptionOut(
+                                    option_id=f"2t-{via1_key[:8]}-{via2_key[:8]}-{r1.route_number}-{r3.route_number}",
+                                    badge="alternative",
+                                    total_duration_min=total_dur,
+                                    total_walk_m=total_walk,
+                                    transfers=2,
+                                    next_bus_eta_min=leg1.eta_minutes,
+                                    total_estimated_fare_inr=total_fare,
+                                    fare_note=f"{via_label} (2 changes)",
+                                    tracking_summary=self._tracking_summary([leg1, leg2, leg3]),
+                                    traffic_level="clear",
+                                    traffic_delay_min=leg1.traffic_delay_min + leg2.traffic_delay_min + leg3.traffic_delay_min,
+                                    traffic_label=leg1.traffic_label,
+                                    route_title=f"{via_label}: {r1.route_number} → {r_mid.route_number} → {r3.route_number}",
+                                    summary_line=(
+                                        f"{via_label} • {r1.operator_code} {r1.route_number} → "
+                                        f"{r_mid.operator_code} {r_mid.route_number} → "
+                                        f"{r3.operator_code} {r3.route_number} • {total_dur} min"
+                                        + ("" if total_fare <= 0 else f" • ₹{total_fare}")
+                                    ),
+                                    legs=legs,
+                                )
+                                raw_master.append((total_dur + (total_walk / 150.0) + 6.0, opt))
+                                added += 1
+                                if added >= 12:
+                                    return
+
+    def detect_caught_vehicle_and_transfers(
+        self,
+        *,
+        query: str,
+        lat: Optional[float] = None,
+        lng: Optional[float] = None,
+        dest_lat: Optional[float] = None,
+        dest_lng: Optional[float] = None,
+        dest_name: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> CatchDetectResponse:
+        """Auto-detect which running trip/stop a commuter caught by bus/train number + GPS/time, plus mid-route transfers."""
+        now = now_utc or datetime.now(timezone.utc)
+        q_clean = " ".join(query.strip().lower().split())
+        if not q_clean:
+            return CatchDetectResponse(query=query, matches=[])
+
+        scored_routes: list[tuple[int, RouteRecord]] = []
+        for route in self.repo.list_all_routes():
+            r_num = route.route_number.lower()
+            r_name = route.route_name.lower()
+            if r_num == q_clean:
+                score = 100
+            elif r_num.startswith(q_clean):
+                score = 80
+            elif q_clean in r_num:
+                score = 65
+            elif q_clean in r_name:
+                score = 45
+            else:
+                continue
+            scored_routes.append((score, route))
+
+        scored_routes.sort(key=lambda item: item[0], reverse=True)
+        has_dest = dest_lat is not None and dest_lng is not None
+        dest_label = (dest_name or "Destination").strip()
+
+        dest_stop_ids: dict[str, tuple[StopRecord, float]] = {}
+        dest_routes_map: dict[str, RouteRecord] = {}
+        if has_dest:
+            for d_stop, d_dist in self.repo.find_nearby_stops(dest_lat, dest_lng, radius_m=1500, limit=160):
+                dest_stop_ids[d_stop.id] = (d_stop, d_dist)
+                for dr in self.repo.list_routes_for_stop(d_stop.id):
+                    dest_routes_map[dr.id] = dr
+
+        matches: list[CatchVehicleMatchOut] = []
+        for _, route in scored_routes[:8]:
+            if len(route.stop_ids) < 2:
+                continue
+            live_positions = self.arrival_engine.compute_live_route_positions(route, now_utc=now)
+            stops = [self.repo.get_stop(sid) for sid in route.stop_ids]
+            stops = [s for s in stops if s is not None]
+            if len(stops) < 2:
+                continue
+
+            # Determine which stop was caught (closest GPS stop if inside 3.5 km, else active vehicle's stop)
+            caught_idx = 0
+            caught_dist_m: Optional[int] = None
+            if lat is not None and lng is not None:
+                best_d = float("inf")
+                for idx, st in enumerate(stops):
+                    d = haversine_distance_m(lat, lng, st.lat, st.lng)
+                    if d < best_d:
+                        best_d = d
+                        caught_idx = idx
+                caught_dist_m = round(best_d)
+
+            # Pick closest active trip to user GPS (or caught stop)
+            chosen_veh = live_positions[0] if live_positions else None
+            if live_positions:
+                ref_lat = lat if lat is not None else stops[caught_idx].lat
+                ref_lng = lng if lng is not None else stops[caught_idx].lng
+                chosen_veh = min(
+                    live_positions,
+                    key=lambda v: haversine_distance_m(ref_lat, ref_lng, v.lat, v.lng),
+                )
+
+            if chosen_veh is not None:
+                curr_id = chosen_veh.current_stop_id or route.stop_ids[0]
+                curr_idx = route.stop_ids.index(curr_id) if curr_id in route.stop_ids else 0
+                next_idx = (
+                    route.stop_ids.index(chosen_veh.next_stop_id)
+                    if chosen_veh.next_stop_id in route.stop_ids
+                    else min(curr_idx + 1, len(stops) - 1)
+                )
+                if lat is None or lng is None or (caught_dist_m is not None and caught_dist_m > 3500):
+                    caught_idx = curr_idx
+                    caught_dist_m = None
+                curr_stop = stops[min(curr_idx, len(stops) - 1)]
+                next_stop = stops[min(next_idx, len(stops) - 1)]
+                eta_next = chosen_veh.eta_minutes
+                speed_kmh = chosen_veh.speed_kmh
+                prog_pct = chosen_veh.progress_percent
+                track_mode = chosen_veh.tracking_mode
+                v_lat, v_lng = chosen_veh.lat, chosen_veh.lng
+                reached_ist = chosen_veh.reached_at_ist
+            else:
+                curr_idx = caught_idx
+                next_idx = min(caught_idx + 1, len(stops) - 1)
+                curr_stop = stops[curr_idx]
+                next_stop = stops[next_idx]
+                eta_next = route.segment_minutes[curr_idx] if curr_idx < len(route.segment_minutes) else 4
+                speed_kmh = 22.0 if not is_rail_operator(route.operator_code) else 38.0
+                prog_pct = round((curr_idx / max(1, len(stops) - 1)) * 100)
+                track_mode = "scheduled"
+                v_lat, v_lng = curr_stop.lat, curr_stop.lng
+                reached_ist = now.astimezone(IST).strftime("%H:%M")
+
+            caught_stop = stops[min(caught_idx, len(stops) - 1)]
+
+            # Check if caught route directly reaches destination OR find mid-route interchange stops ahead
+            direct_opt: Optional[JourneyOptionOut] = None
+            mid_transfers: list[JourneyOptionOut] = []
+            serves_dest = False
+            if has_dest and caught_idx < len(stops) - 1:
+                best_direct_a: Optional[tuple[float, int, StopRecord]] = None
+                for a_idx in range(caught_idx + 1, len(stops)):
+                    st_a = stops[a_idx]
+                    d_dest = haversine_distance_m(st_a.lat, st_a.lng, dest_lat, dest_lng)
+                    if d_dest <= 1300.0 and (best_direct_a is None or d_dest < best_direct_a[0]):
+                        best_direct_a = (d_dest, a_idx, st_a)
+                if best_direct_a is not None:
+                    serves_dest = True
+                    d_walk_m, a_idx, a_stop = best_direct_a
+                    leg1 = self._build_bus_leg(route, caught_stop, a_stop, caught_idx, a_idx, now)
+                    w2_min = estimate_walk_minutes(d_walk_m)
+                    total_dur = leg1.ride_duration_min + leg1.traffic_delay_min + w2_min
+                    legs_d = [leg1]
+                    if d_walk_m > 15:
+                        legs_d.append(
+                            WalkLegOut(
+                                duration_min=w2_min,
+                                distance_m=round(d_walk_m),
+                                from_name=a_stop.name,
+                                to_name=dest_label,
+                            )
+                        )
+                    direct_opt = JourneyOptionOut(
+                        option_id=f"caught-{route.operator_code.lower()}-{route.route_number}",
+                        badge="recommended",
+                        total_duration_min=total_dur,
+                        total_walk_m=round(d_walk_m),
+                        transfers=0,
+                        next_bus_eta_min=0,
+                        total_estimated_fare_inr=leg1.estimated_fare_inr,
+                        fare_note=f"Inside {route.operator_code} {route.route_number}",
+                        tracking_summary=self._tracking_summary([leg1]),
+                        traffic_level=leg1.traffic_level,
+                        traffic_delay_min=leg1.traffic_delay_min,
+                        traffic_label=leg1.traffic_label,
+                        route_title=f"Direct to {a_stop.name} ({route.operator_code} {route.route_number})",
+                        runs_daily=route.runs_daily,
+                        operating_days=list(route.operating_days),
+                        departure_time_ist=reached_ist,
+                        arrival_time_ist=(now + timedelta(minutes=total_dur)).astimezone(IST).strftime("%H:%M"),
+                        summary_line=f"Stay inside {route.operator_code} {route.route_number} → Get off at {a_stop.name} ({total_dur} min)",
+                        legs=legs_d,
+                    )
+                else:
+                    # Caught route does NOT reach destination -> find mid-route stops ahead to switch buses/trains!
+                    seen_mid: set[tuple[str, str, str]] = set()
+                    best_hub: Optional[tuple[int, int, StopRecord]] = None
+                    for mid_idx in range(caught_idx + 1, len(stops)):
+                        mid_stop = stops[mid_idx]
+                        r_count = len(self.repo.list_routes_for_stop(mid_stop.id))
+                        if best_hub is None or r_count > best_hub[0]:
+                            best_hub = (r_count, mid_idx, mid_stop)
+                        for t2_stop, walk_x_m in self.repo.find_nearby_stops(
+                            mid_stop.lat, mid_stop.lng, radius_m=700, limit=12
+                        ):
+                            for r2 in self.repo.list_routes_for_stop(t2_stop.id):
+                                if r2.id == route.id or r2.id not in dest_routes_map:
+                                    continue
+                                t2_idx = r2.stop_ids.index(t2_stop.id)
+                                a_best_m: Optional[tuple[float, int, StopRecord]] = None
+                                for a2_idx in range(t2_idx + 1, len(r2.stop_ids)):
+                                    s2 = self.repo.get_stop(r2.stop_ids[a2_idx])
+                                    if s2 and s2.id in dest_stop_ids:
+                                        dm = dest_stop_ids[s2.id][1]
+                                        if a_best_m is None or dm < a_best_m[0]:
+                                            a_best_m = (dm, a2_idx, s2)
+                                if a_best_m is None:
+                                    continue
+                                sig_m = (mid_stop.name.lower(), r2.operator_code, r2.route_number)
+                                if sig_m in seen_mid:
+                                    continue
+                                seen_mid.add(sig_m)
+                                _, a2_idx, a2_stop = a_best_m
+                                leg1 = self._build_bus_leg(route, caught_stop, mid_stop, caught_idx, mid_idx, now)
+                                leg2 = self._build_bus_leg(r2, t2_stop, a2_stop, t2_idx, a2_idx, now)
+                                wx_min = estimate_walk_minutes(walk_x_m)
+                                w2_m = round(dest_stop_ids[a2_stop.id][1])
+                                w2_min = estimate_walk_minutes(w2_m)
+                                total_d = leg1.ride_duration_min + wx_min + min(leg2.eta_minutes, 12) + leg2.ride_duration_min + w2_min
+                                legs_m = [
+                                    leg1,
+                                    WalkLegOut(
+                                        duration_min=max(1, wx_min),
+                                        distance_m=round(walk_x_m),
+                                        from_name=mid_stop.name,
+                                        to_name=t2_stop.name,
+                                        to_stop_id=t2_stop.id,
+                                    ),
+                                    leg2,
+                                ]
+                                if w2_m > 15:
+                                    legs_m.append(
+                                        WalkLegOut(
+                                            duration_min=w2_min,
+                                            distance_m=w2_m,
+                                            from_name=a2_stop.name,
+                                            to_name=dest_label,
+                                        )
+                                    )
+                                mid_transfers.append(
+                                    JourneyOptionOut(
+                                        option_id=f"mid-{route.route_number}-{r2.route_number}-{mid_idx}",
+                                        badge="alternative",
+                                        total_duration_min=total_d,
+                                        total_walk_m=round(walk_x_m) + w2_m,
+                                        transfers=1,
+                                        next_bus_eta_min=0,
+                                        total_estimated_fare_inr=leg1.estimated_fare_inr + leg2.estimated_fare_inr,
+                                        fare_note=f"Get off mid-route at {mid_stop.name} → Catch {r2.operator_code} {r2.route_number}",
+                                        tracking_summary=self._tracking_summary([leg1, leg2]),
+                                        traffic_level=leg2.traffic_level,
+                                        traffic_delay_min=leg1.traffic_delay_min + leg2.traffic_delay_min,
+                                        traffic_label=leg2.traffic_label,
+                                        route_title=f"Via {mid_stop.name}: Switch to {r2.operator_code} {r2.route_number}",
+                                        summary_line=f"Get off at {mid_stop.name} → Catch {r2.operator_code} {r2.route_number} to {a2_stop.name} (~{total_d} min)",
+                                        legs=legs_m,
+                                    )
+                                )
+                                if len(mid_transfers) >= 8:
+                                    break
+                        if len(mid_transfers) >= 8:
+                            break
+                    if not mid_transfers and best_hub is not None:
+                        _, hub_idx, hub_stop = best_hub
+                        onward_plan = self.plan_journeys(
+                            JourneyPlanRequest(
+                                origin=Coordinate(lat=hub_stop.lat, lng=hub_stop.lng),
+                                destination={
+                                    "lat": dest_lat,
+                                    "lng": dest_lng,
+                                    "name": dest_label,
+                                },
+                                max_walk_m=1200,
+                                max_transfers=1,
+                                limit=4,
+                            ),
+                            now_utc=now,
+                        )
+                        leg1 = self._build_bus_leg(route, caught_stop, hub_stop, caught_idx, hub_idx, now)
+                        for on_opt in (onward_plan.one_way_options or onward_plan.options)[:3]:
+                            on_legs = [
+                                l for l in on_opt.legs if not (isinstance(l, WalkLegOut) and l.from_name == "Your location")
+                            ]
+                            first_walk = next(
+                                (l for l in on_opt.legs if isinstance(l, WalkLegOut) and l.from_name == "Your location"),
+                                None,
+                            )
+                            combined_legs = [leg1]
+                            if first_walk is not None:
+                                combined_legs.append(
+                                    first_walk.model_copy(update={"from_name": hub_stop.name})
+                                )
+                            combined_legs.extend(on_legs)
+                            tot_d = leg1.ride_duration_min + on_opt.total_duration_min
+                            tot_f = leg1.estimated_fare_inr + on_opt.total_estimated_fare_inr
+                            on_first = next((l for l in on_legs if isinstance(l, BusLegOut)), None)
+                            on_label = (
+                                f"{on_first.operator_code} {on_first.route_number}"
+                                if on_first is not None
+                                else (on_opt.route_title or "Next Ride")
+                            )
+                            mid_transfers.append(
+                                JourneyOptionOut(
+                                    option_id=f"midhub-{route.route_number}-{on_opt.option_id}",
+                                    badge="alternative",
+                                    total_duration_min=tot_d,
+                                    total_walk_m=on_opt.total_walk_m,
+                                    transfers=1 + on_opt.transfers,
+                                    next_bus_eta_min=0,
+                                    total_estimated_fare_inr=tot_f,
+                                    fare_note=f"Get off at {hub_stop.name} → Catch {on_label}",
+                                    tracking_summary=self._tracking_summary([l for l in combined_legs if isinstance(l, BusLegOut)]),
+                                    traffic_level=on_opt.traffic_level,
+                                    traffic_delay_min=leg1.traffic_delay_min + on_opt.traffic_delay_min,
+                                    traffic_label=on_opt.traffic_label,
+                                    route_title=f"Via {hub_stop.name}: Catch {on_label}",
+                                    summary_line=f"Get off at {hub_stop.name} → {on_opt.summary_line}",
+                                    legs=combined_legs,
+                                )
+                            )
+                    mid_transfers.sort(key=lambda o: o.total_duration_min)
+
+            matches.append(
+                CatchVehicleMatchOut(
+                    route_id=route.id,
+                    operator_code=route.operator_code,
+                    route_number=route.route_number,
+                    route_name=route.route_name,
+                    direction_name=route.direction_name,
+                    caught_stop_id=caught_stop.id,
+                    caught_stop_name=caught_stop.name,
+                    caught_stop_index=caught_idx,
+                    caught_distance_m=caught_dist_m,
+                    current_stop_id=curr_stop.id,
+                    current_stop_name=curr_stop.name,
+                    current_stop_index=curr_idx,
+                    next_stop_id=next_stop.id,
+                    next_stop_name=next_stop.name,
+                    eta_to_next_min=eta_next,
+                    speed_kmh=round(speed_kmh, 1),
+                    progress_percent=prog_pct,
+                    tracking_mode=track_mode,
+                    current_lat=v_lat,
+                    current_lng=v_lng,
+                    trip_departure_ist=reached_ist,
+                    reached_at_ist=reached_ist,
+                    serves_destination=serves_dest,
+                    direct_option=direct_opt,
+                    mid_route_transfers=mid_transfers,
+                )
+            )
+
+        # Prioritize matches closer to user's GPS if GPS was provided
+        if lat is not None and lng is not None:
+            matches.sort(
+                key=lambda m: (
+                    not m.serves_destination,
+                    m.caught_distance_m if m.caught_distance_m is not None else 999999,
+                )
+            )
+        return CatchDetectResponse(query=query, matches=matches)
+

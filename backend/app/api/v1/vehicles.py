@@ -1,15 +1,18 @@
 from datetime import datetime, timezone
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.deps import get_transit_repository
+from app.api.deps import get_route_engine, get_transit_repository
 from app.repositories.transit_repository import TransitRepository
 from app.schemas.transit import (
+    CatchDetectResponse,
     LiveVehicleOut,
     RouteLiveVehiclesResponse,
     VehicleTelemetryIn,
 )
 from app.services.arrival_engine import ArrivalEngine, classify_traffic
+from app.services.route_engine import RouteEngine
 
 router = APIRouter()
 
@@ -85,4 +88,25 @@ def get_route_live_vehicles(
         vehicles=out,
         traffic_level=worst_level,
         traffic_label=worst_label,
+    )
+
+
+@router.get("/vehicles/catch-detect", response_model=CatchDetectResponse)
+def catch_detect_vehicle(
+    q: str = Query(..., min_length=1),
+    lat: Optional[float] = Query(default=None, ge=-90.0, le=90.0),
+    lng: Optional[float] = Query(default=None, ge=-180.0, le=180.0),
+    dest_lat: Optional[float] = Query(default=None, ge=-90.0, le=90.0),
+    dest_lng: Optional[float] = Query(default=None, ge=-180.0, le=180.0),
+    dest_name: Optional[str] = Query(default=None),
+    engine: RouteEngine = Depends(get_route_engine),
+) -> CatchDetectResponse:
+    """Auto-detect which bus/train trip & stop a commuter caught by route number/name + GPS/time, plus mid-route transfers."""
+    return engine.detect_caught_vehicle_and_transfers(
+        query=q,
+        lat=lat,
+        lng=lng,
+        dest_lat=dest_lat,
+        dest_lng=dest_lng,
+        dest_name=dest_name,
     )

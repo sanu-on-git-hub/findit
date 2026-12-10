@@ -1246,4 +1246,65 @@ def test_destination_aware_stop_arrivals_highlighting() -> None:
     assert board.arrivals[0].destination_arrival_ist != ""
 
 
+def test_diva_to_mankhurd_multi_via_24h_and_catch_detect() -> None:
+    from pathlib import Path
+    from app.services.gtfs_store_loader import load_compact_gtfs_into_store
+
+    compact_path = Path(__file__).resolve().parents[1] / "data" / "mumbai_gtfs_compact.json.gz"
+    fixed_now = datetime(2026, 11, 28, 4, 30, 0, tzinfo=timezone.utc)  # 10:00 AM IST
+    store = load_compact_gtfs_into_store(compact_path, now_utc=fixed_now)
+    inject_mumbai_rail_and_metro_network(store, now_utc=fixed_now)
+    store.rebuild_indexes()
+    repo = TransitRepository(store=store)
+    arrival = ArrivalEngine(repo)
+    planner = RouteEngine(repo, arrival)
+
+    # 1. Diva -> Mankhurd must offer BOTH Via Kurla AND Via Thane (+ Vashi/Sanpada)
+    dm = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1887, lng=73.0424),  # Diva Station
+            destination=NamedCoordinate(lat=19.0485, lng=72.9327, name="Mankhurd"),
+            travel_mode="train",
+            max_transfers=2,
+        ),
+        now_utc=fixed_now,
+    )
+    titles = " ".join((o.route_title or o.summary_line).lower() for o in dm.master_options)
+    assert "kurla" in titles
+    assert "thane" in titles
+
+    # 2. All direct routes + continuous 24h upcoming queue from Khardi Gaon -> Thane
+    kh_th = planner.plan_journeys(
+        JourneyPlanRequest(
+            origin=Coordinate(lat=19.1669, lng=73.0467),
+            destination=NamedCoordinate(lat=19.1860, lng=72.9756, name="Thane"),
+            max_walk_m=1400,
+            travel_mode="bus",
+        ),
+        now_utc=fixed_now,
+    )
+    assert len(kh_th.one_way_options) >= 6
+    assert len(kh_th.upcoming_options) >= 20
+
+    # 3. 24h continuous arrival board at station
+    diva_stop = next(s for s in store.stops.values() if "diva station" in s.name.lower())
+    board_24h = arrival.get_stop_arrivals(diva_stop.id, window_min=1440, now_utc=fixed_now)
+    assert len(board_24h.arrivals) >= 12
+
+    # 4. Catch-detect by bus number + GPS + destination mid-route transfer discovery
+    caught = planner.detect_caught_vehicle_and_transfers(
+        query="74",
+        lat=19.1669,
+        lng=73.0467,
+        dest_lat=19.1197,
+        dest_lng=72.8482,
+        dest_name="Andheri",
+        now_utc=fixed_now,
+    )
+    assert len(caught.matches) >= 1
+    assert any("Khardi Gaon" in m.caught_stop_name for m in caught.matches)
+    assert any(len(m.mid_route_transfers) >= 1 for m in caught.matches)
+
+
+
 

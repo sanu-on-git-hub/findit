@@ -965,3 +965,81 @@ class RailDirectoryResult {
             .toList(),
       );
 }
+
+class CatchVehicleMatch {
+  final String routeId;
+  final String operatorCode;
+  final String routeNumber;
+  final String routeName;
+  final String directionName;
+  final String caughtStopId;
+  final String caughtStopName;
+  final int caughtStopIndex;
+  final int? caughtDistanceM;
+  final String currentStopName;
+  final String nextStopName;
+  final int etaToNextMin;
+  final double speedKmh;
+  final int progressPercent;
+  final String trackingMode;
+  final double currentLat;
+  final double currentLng;
+  final String reachedAtIst;
+  final bool servesDestination;
+  final JourneyOption? directOption;
+  final List<JourneyOption> midRouteTransfers;
+
+  const CatchVehicleMatch({
+    required this.routeId,
+    required this.operatorCode,
+    required this.routeNumber,
+    required this.routeName,
+    required this.directionName,
+    required this.caughtStopId,
+    required this.caughtStopName,
+    required this.caughtStopIndex,
+    this.caughtDistanceM,
+    required this.currentStopName,
+    required this.nextStopName,
+    required this.etaToNextMin,
+    required this.speedKmh,
+    required this.progressPercent,
+    required this.trackingMode,
+    required this.currentLat,
+    required this.currentLng,
+    this.reachedAtIst = '',
+    this.servesDestination = false,
+    this.directOption,
+    this.midRouteTransfers = const [],
+  });
+
+  factory CatchVehicleMatch.fromJson(Map<String, dynamic> json) =>
+      CatchVehicleMatch(
+        routeId: json['route_id'] as String,
+        operatorCode: json['operator_code'] as String,
+        routeNumber: json['route_number'] as String,
+        routeName: json['route_name'] as String,
+        directionName: json['direction_name'] as String? ?? '',
+        caughtStopId: json['caught_stop_id'] as String,
+        caughtStopName: json['caught_stop_name'] as String,
+        caughtStopIndex: json['caught_stop_index'] as int? ?? 0,
+        caughtDistanceM: json['caught_distance_m'] as int?,
+        currentStopName: json['current_stop_name'] as String? ?? '',
+        nextStopName: json['next_stop_name'] as String? ?? '',
+        etaToNextMin: json['eta_to_next_min'] as int? ?? 2,
+        speedKmh: (json['speed_kmh'] as num?)?.toDouble() ?? 20.0,
+        progressPercent: json['progress_percent'] as int? ?? 0,
+        trackingMode: json['tracking_mode'] as String? ?? 'scheduled',
+        currentLat: (json['current_lat'] as num).toDouble(),
+        currentLng: (json['current_lng'] as num).toDouble(),
+        reachedAtIst: json['reached_at_ist'] as String? ?? '',
+        servesDestination: json['serves_destination'] as bool? ?? false,
+        directOption: json['direct_option'] != null
+            ? JourneyOption.fromJson(
+                json['direct_option'] as Map<String, dynamic>)
+            : null,
+        midRouteTransfers: (json['mid_route_transfers'] as List<dynamic>? ?? [])
+            .map((e) => JourneyOption.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
