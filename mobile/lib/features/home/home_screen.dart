@@ -257,25 +257,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               // Top bar with refined brand mark & location selector
               Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [AppColors.navy, AppColors.navySoft],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(13),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x1A0F172A),
-                          blurRadius: 8,
-                          offset: Offset(0, 3),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: Image.asset(
+                      'assets/images/findit_logo.png',
+                      width: 42,
+                      height: 42,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0B0B0F),
+                          borderRadius: BorderRadius.circular(13),
                         ),
-                      ],
+                        child: const Icon(Icons.commute_rounded,
+                            color: Color(0xFFDC2626), size: 22),
+                      ),
                     ),
-                    child: const Icon(Icons.commute_rounded,
-                        color: Colors.white, size: 21),
                   ),
                   const SizedBox(width: 11),
                   const Column(
@@ -461,7 +460,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: const [
                     BoxShadow(
-                      color: Color(0x220F172A),
+                      color: Color(0x28991B1B),
                       blurRadius: 16,
                       offset: Offset(0, 6),
                     ),

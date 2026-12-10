@@ -1,20 +1,20 @@
 import 'package:flutter/material.dart';
 
 class AppColors {
-  // Executive Transit Design System: Midnight Slate + Cobalt Blue + Emerald Live
-  static const navy = Color(0xFF0F172A);
-  static const navySoft = Color(0xFF1E293B);
+  // Findit Black & Red Design System: Obsidian Matte Black + Crimson Red
+  static const navy = Color(0xFF0B0B0F);
+  static const navySoft = Color(0xFF280B10);
 
-  static const primary = Color(0xFF2563EB);
-  static const primaryDark = Color(0xFF1D4ED8);
-  static const primarySoft = Color(0xFFEFF6FF);
-  static const primaryBorder = Color(0xFFBFDBFE);
+  static const primary = Color(0xFFDC2626);
+  static const primaryDark = Color(0xFF991B1B);
+  static const primarySoft = Color(0xFFFEF2F2);
+  static const primaryBorder = Color(0xFFFECACA);
 
-  static const background = Color(0xFFF8FAFC);
+  static const background = Color(0xFFF8F8FA);
   static const surface = Colors.white;
-  static const border = Color(0xFFE2E8F0);
-  static const textPrimary = Color(0xFF0F172A);
-  static const textSecondary = Color(0xFF64748B);
+  static const border = Color(0xFFE4E4E7);
+  static const textPrimary = Color(0xFF0B0B0F);
+  static const textSecondary = Color(0xFF52525B);
 
   static const liveGreen = Color(0xFF16A34A);
   static const liveGreenBg = Color(0xFFECFDF5);
@@ -172,7 +172,7 @@ class AppTheme {
       case 'MONO':
         return const Color(0xFF9333EA);
       case 'IR':
-        return const Color(0xFF0F172A);
+        return const Color(0xFF0B0B0F);
       case 'RAIL':
         return const Color(0xFF3730A3);
       default:
